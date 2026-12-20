@@ -33,3 +33,12 @@ class ApiSettings(BaseSettings):
     webhook_secret: SecretStr = Field(min_length=16)
     log_level: LogLevel = "INFO"
     kafka: KafkaSettings = Field(default_factory=KafkaSettings)
+
+
+class WorkerSettings(BaseSettings):
+    """Settings for the event-processing worker process."""
+
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    log_level: LogLevel = "INFO"
+    kafka: KafkaSettings = Field(default_factory=KafkaSettings)
