@@ -7,7 +7,8 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
-from infrastructure.config import Settings
+from fakes import InMemoryEventQueue
+from infrastructure.config import ApiSettings, KafkaSettings
 from interfaces.api.app import create_app
 
 TEST_SECRET = "test-secret-at-least-16-chars"
@@ -36,7 +37,16 @@ def valid_body(valid_payload: dict[str, Any]) -> bytes:
 
 
 @pytest.fixture
-def client() -> TestClient:
+def queue() -> InMemoryEventQueue:
+    return InMemoryEventQueue()
+
+
+@pytest.fixture
+def client(queue: InMemoryEventQueue) -> TestClient:
     # _env_file=None: don't read the developer's .env during tests.
-    settings = Settings(webhook_secret=SecretStr(TEST_SECRET), _env_file=None)
-    return TestClient(create_app(settings))
+    settings = ApiSettings(
+        webhook_secret=SecretStr(TEST_SECRET),
+        kafka=KafkaSettings(_env_file=None),
+        _env_file=None,
+    )
+    return TestClient(create_app(settings, queue=queue))

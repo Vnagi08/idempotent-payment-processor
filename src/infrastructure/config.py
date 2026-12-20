@@ -21,9 +21,15 @@ class KafkaSettings(BaseSettings):
     publish_timeout_seconds: float = Field(default=5.0, gt=0)
 
 
-class Settings(BaseSettings):
+LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR"]
+
+
+class ApiSettings(BaseSettings):
+    """Settings for the webhook API process."""
+
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     # Required: the app refuses to start without it. SecretStr hides it in repr/logs.
     webhook_secret: SecretStr = Field(min_length=16)
-    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
+    log_level: LogLevel = "INFO"
+    kafka: KafkaSettings = Field(default_factory=KafkaSettings)
