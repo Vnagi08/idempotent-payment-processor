@@ -8,6 +8,19 @@ from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+class KafkaSettings(BaseSettings):
+    """Kafka connection settings, from KAFKA_* env vars (shared by API and worker)."""
+
+    model_config = SettingsConfigDict(env_prefix="KAFKA_", env_file=".env", extra="ignore")
+
+    bootstrap_servers: str = "localhost:19092"
+    topic: str = "payment-events"
+    consumer_group: str = "payment-workers"
+    # Max time the API waits for the broker to acknowledge a publish before giving up
+    # (and returning 503). Must stay well below the provider's webhook timeout.
+    publish_timeout_seconds: float = Field(default=5.0, gt=0)
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 

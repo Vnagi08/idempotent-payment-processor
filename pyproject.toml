@@ -12,11 +12,13 @@ dependencies = [
     "uvicorn[standard]>=0.30",
     "pydantic>=2.8",
     "pydantic-settings>=2.4",
+    "aiokafka>=0.11",
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest>=8.3",
+    "pytest-asyncio>=0.24",
     "httpx2>=2.18",  # required by FastAPI/Starlette's TestClient
     "ruff>=0.6",
     "mypy>=1.11",
@@ -57,6 +59,12 @@ packages = ["domain", "application", "infrastructure", "interfaces"]
 strict = true
 plugins = ["pydantic.mypy"]
 
+# aiokafka ships no type information (no py.typed). Treat it as untyped and keep
+# its Any-typed values contained inside the infrastructure/worker adapters.
+[[tool.mypy.overrides]]
+module = ["aiokafka", "aiokafka.*"]
+ignore_missing_imports = true
+
 [tool.pydantic-mypy]
 init_forbid_extra = true
 init_typed = true
@@ -66,3 +74,5 @@ init_typed = true
 testpaths = ["tests"]
 pythonpath = ["src"]
 addopts = "-ra --strict-markers"
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
