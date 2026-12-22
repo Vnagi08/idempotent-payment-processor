@@ -6,6 +6,7 @@ import asyncio
 import logging
 
 from aiokafka import AIOKafkaConsumer, TopicPartition
+from aiokafka.errors import CommitFailedError
 
 from infrastructure.config import KafkaSettings
 from infrastructure.messaging.codec import EventDecodeError, decode_event
@@ -58,7 +59,21 @@ async def consume_forever(consumer: AIOKafkaConsumer) -> None:
         # Commit AFTER handling. The committed offset is the NEXT offset to read,
         # hence +1. A crash before this line means the message is redelivered
         # (at-least-once), never lost.
-        await consumer.commit({TopicPartition(record.topic, record.partition): record.offset + 1})
+        try:
+            await consumer.commit(
+                {TopicPartition(record.topic, record.partition): record.offset + 1}
+            )
+        except CommitFailedError:
+            # The group rebalanced (e.g. broker restart, slow handling) and this
+            # partition may now belong to another member. Our commit is rejected, so
+            # the message will be redelivered from the last committed offset — a
+            # duplicate, by design. Keep consuming; the consumer rejoins the group.
+            logger.warning(
+                "commit rejected after group rebalance partition=%s offset=%s; "
+                "message will be redelivered",
+                record.partition,
+                record.offset,
+            )
 
 
 async def run_worker(settings: KafkaSettings, stop: asyncio.Event) -> None:
