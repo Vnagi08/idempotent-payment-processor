@@ -47,5 +47,52 @@ services:
       timeout: 5s
       retries: 15
 
+  # One-shot job: create the topic explicitly (3 partitions) instead of relying on
+  # auto-creation. Safe to re-run: skips creation if the topic already exists.
+  redpanda-init:
+    image: docker.redpanda.com/redpandadata/redpanda:v24.2.7
+    depends_on:
+      redpanda:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >
+        rpk topic describe ${KAFKA_TOPIC:-payment-events} -X brokers=redpanda:9092 >/dev/null 2>&1
+        || rpk topic create ${KAFKA_TOPIC:-payment-events} --partitions 3 -X brokers=redpanda:9092
+    restart: "no"
+
+  api:
+    build: .
+    image: payment-events:dev
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      # Inside the compose network the broker is reached via its internal listener.
+      KAFKA_BOOTSTRAP_SERVERS: redpanda:9092
+    ports:
+      - "${API_PORT:-8000}:8000"
+    depends_on:
+      redpanda-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  worker:
+    image: payment-events:dev
+    command: ["python", "-m", "interfaces.worker"]
+    # A crashed worker is restarted and resumes from the last committed offset.
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: redpanda:9092
+    depends_on:
+      redpanda-init:
+        condition: service_completed_successfully
+      api:
+        condition: service_started  # api builds the shared image first
+
 volumes:
   pgdata:
