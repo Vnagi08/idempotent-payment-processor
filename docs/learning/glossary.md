@@ -8,21 +8,55 @@ Alphabetical. Each entry notes the day it was introduced.
 
 **422 Unprocessable Entity** — HTTP status for a well-formed request whose content fails validation. We return it when an authenticated payload fails the Pydantic schema. *(Day 1)*
 
+**503 Service Unavailable** — HTTP status meaning “temporary problem on our side, try again later”. We return it (with `Retry-After`) when Kafka won’t accept the event. *(Day 2)*
+
+**acks=all** — Producer setting: the broker acknowledges a write only after all in-sync replicas have it, so an acknowledged message survives a broker failure. *(Day 2)*
+
+**Adapter** — Infrastructure code that implements a port using a concrete technology (e.g. `KafkaQueue` implements `EventQueue` with aiokafka). *(Day 2)*
+
+**aiokafka** — asyncio-native Python client for Kafka (`AIOKafkaProducer`, `AIOKafkaConsumer`). *(Day 2)*
+
+**Ambiguous publish** — A publish that timed out: the message may or may not reach the broker later. The API must answer 503 (retry), accepting that this can create duplicates. *(Day 2)*
+
 **App factory** — A function (`create_app()`) that builds and returns the app instead of creating it at import time; lets tests inject their own settings. *(Day 1)*
+
+**At-least-once delivery** — Every message is processed one or more times: nothing is lost, but duplicates are possible. Comes from committing offsets *after* processing. *(Day 2)*
+
+**At-most-once delivery** — Every message is processed zero or one times: no duplicates, but messages can be lost. Comes from committing offsets *before* processing. *(Day 2)*
+
+**Auto commit** — Consumer mode where offsets are committed periodically in the background, regardless of whether processing finished. We turn it off. *(Day 2)*
+
+**Bootstrap servers** — The broker address(es) a Kafka client contacts first to discover the cluster (`localhost:19092` on the host, `redpanda:9092` inside compose). *(Day 2)*
+
+**Broker** — A Kafka server that stores partitions and serves producers and consumers. Redpanda runs one broker locally. *(Day 2)*
 
 **Clean Architecture** — Organising code in concentric layers (domain → application → infrastructure → interfaces) so business rules don’t depend on frameworks or I/O. *(Day 1)*
 
+**CommitFailedError** — Raised when a consumer commits after its group has rebalanced; the commit is rejected and the message will be redelivered. Our worker logs it and keeps consuming. *(Day 2)*
+
+**Committed offset** — The offset a consumer group has recorded as “next to read” for a partition; where consumption resumes after a restart or rebalance. *(Day 2)*
+
 **Constant-time comparison** — Comparing secrets in time that doesn’t depend on where they first differ (`hmac.compare_digest`), preventing timing attacks. *(Day 1)*
+
+**Consumer** — A client that reads messages from topic partitions. Our worker is one. *(Day 2)*
+
+**Consumer group** — Consumers sharing a `group_id`; each partition is assigned to exactly one member, so the group splits the work and shares committed offsets. Ours is `payment-workers`. *(Day 2)*
+
+**Consumer lag** — Log-end offset minus committed offset for a partition: how many messages are waiting to be processed. Shown by `rpk group describe`. *(Day 2)*
 
 **Dependency rule** — In Clean Architecture, source-code imports may only point inward; inner layers never import outer ones. *(Day 1)*
 
-**Docker Compose** — Tool that starts several containers (here Postgres, Redis, Redpanda) from one `docker-compose.yml`. *(Day 1)*
+**Docker Compose** — Tool that starts several containers (here Postgres, Redis, Redpanda, api, worker) from one `docker-compose.yml`. *(Day 1)*
+
+**Dockerfile** — Recipe for building a container image. Ours builds one image used by both the API and the worker. *(Day 2)*
 
 **Domain error** — An exception representing a broken business rule (e.g. `RefundExceedsPaidAmountError`), independent of HTTP or database concerns. *(Day 1)*
 
 **Entity** — A domain object with an identity that persists while its state changes (e.g. `Order` identified by `order_ref`). *(Day 1)*
 
 **Event ID** — The provider’s unique identifier for a webhook event (`event_id`); the key on which idempotency is built. *(Day 1)*
+
+**Exactly-once effect** — The goal of this project: even if a message is *delivered* several times, its *effect* (an order paid, a refund recorded) happens once. Achieved by at-least-once delivery + idempotent processing. *(Day 2)*
 
 **Healthcheck** — A command Docker runs periodically to decide whether a container is ready (e.g. `pg_isready`, `redis-cli ping`). *(Day 1)*
 
@@ -32,13 +66,33 @@ Alphabetical. Each entry notes the day it was introduced.
 
 **Idempotency** — The property that doing an operation many times has the same effect as doing it once; the core goal of this project. *(Day 1)*
 
+**Idempotent producer** — Kafka producer mode (`enable_idempotence=True`) where the broker discards duplicates caused by the producer’s *own* internal retries. Does not de-duplicate separate publishes of the same event. *(Day 2)*
+
 **Kafka** — A distributed, durable, append-only log used as a message queue. We use the Kafka API via Redpanda. *(Day 1)*
+
+**Lifespan** — FastAPI hook that runs code at app startup and shutdown; we start/stop the Kafka producer there. *(Day 2)*
+
+**Manual commit** — The consumer explicitly commits an offset (`consumer.commit(...)`) only after a message has been handled. *(Day 2)*
+
+**Message key** — Optional bytes attached to a Kafka message; messages with the same key always go to the same partition. Ours is `event_id`. *(Day 2)*
 
 **Minor units** — The smallest unit of a currency (cents for USD). Amounts are stored as integers of minor units to avoid floating-point errors. *(Day 1)*
 
 **mypy (strict)** — Static type checker; strict mode requires type hints everywhere and forbids implicit `Any`. *(Day 1)*
 
+**Offset** — A message’s sequential position within a partition (0, 1, 2, …). Never reused. *(Day 2)*
+
+**Partition** — An ordered, append-only slice of a topic. Ordering is guaranteed only within a partition; partitions are the unit of parallelism. *(Day 2)*
+
+**Poison message** — A message that can never be processed successfully (e.g. invalid JSON); retrying it forever would block its partition. *(Day 2)*
+
+**Port** — An interface the application layer defines for something it needs from outside (e.g. `EventQueue`); implemented by adapters. *(Day 2)*
+
 **PostgreSQL** — Relational database; will store orders/refunds and enforce `UNIQUE(event_id)`. *(Day 1)*
+
+**Producer** — A client that writes messages to a topic. Our API’s `KafkaQueue` wraps one. *(Day 2)*
+
+**Protocol (typing)** — A Python type describing required methods (“structural typing”); any class with matching methods satisfies it, no inheritance needed. *(Day 2)*
 
 **Pydantic** — Library that validates and parses data into typed models; used at the HTTP boundary. *(Day 1)*
 
@@ -46,11 +100,17 @@ Alphabetical. Each entry notes the day it was introduced.
 
 **Raw body** — The exact bytes of an HTTP request body, before any parsing. Signatures must be verified over it. *(Day 1)*
 
+**Rebalance** — Redistribution of partitions among a consumer group’s members when one joins, leaves or dies. *(Day 2)*
+
 **Redis** — In-memory key-value store; will hold short-lived idempotency locks. *(Day 1)*
 
 **Redpanda** — A Kafka-API-compatible streaming platform that runs as a single container without ZooKeeper. *(Day 1)*
 
 **Replay attack** — Re-sending a captured, legitimately signed request. A signature alone doesn’t stop it; idempotency and signed timestamps do. *(Day 1)*
+
+**Restart policy** — Docker setting (`restart: unless-stopped`) that restarts a container when its process exits; our worker then resumes from the committed offset. *(Day 2)*
+
+**Retry-After** — HTTP response header telling the client how many seconds to wait before retrying. *(Day 2)*
 
 **ruff** — Fast Python linter and formatter (replaces flake8, isort, black, etc.). *(Day 1)*
 
@@ -61,6 +121,10 @@ Alphabetical. Each entry notes the day it was introduced.
 **Timezone-aware datetime** — A datetime that carries a UTC offset (`2026-12-19T10:00:00Z`); unambiguous, unlike a naive datetime. *(Day 1)*
 
 **Timing attack** — Recovering a secret by measuring how long comparisons take; defeated by constant-time comparison. *(Day 1)*
+
+**Topic** — A named stream of messages in Kafka (ours: `payment-events`), split into partitions. *(Day 2)*
+
+**Use case** — Application-layer class representing one operation the system performs (e.g. `IngestWebhook`); orchestrates domain objects and ports. *(Day 2)*
 
 **Value object** — An immutable domain object defined only by its values and compared by value (e.g. `Money`). *(Day 1)*
 
