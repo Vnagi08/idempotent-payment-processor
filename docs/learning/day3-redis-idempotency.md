@@ -205,6 +205,13 @@ over). The offset is committed only then. Cost: that partition waits up to one l
 crash case. Tested in `test_in_progress_waits_until_other_worker_finishes` and
 `test_in_progress_takes_over_after_lease_expires`.
 
+> **Resolved on Day 4.** The remaining risk — a crash *after* the effect but *before*
+> `mark_done`, after which the takeover would apply the event again — is now closed by the
+> database: the takeover’s `INSERT` into `processed_events` hits `UNIQUE(event_id)`, is rolled back
+> as a duplicate, then `mark_done` and the offset commit follow. Exactly 1 order. Proven against
+> real Postgres + Redis in `tests/integration/test_crash_after_commit.py`; explained in
+> [Day 4 §2.6](day4-postgres-transactions.md#26-crash-after-the-db-commit-before-mark_done-the-gap-redis-alone-cant-close).
+
 ---
 
 ## 3. Design decisions (and rejected alternatives)

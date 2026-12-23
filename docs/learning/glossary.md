@@ -10,15 +10,21 @@ Alphabetical. Each entry notes the day it was introduced.
 
 **503 Service Unavailable** — HTTP status meaning “temporary problem on our side, try again later”. We return it (with `Retry-After`) when Kafka won’t accept the event. *(Day 2)*
 
+**ACID** — The four guarantees of a database transaction: Atomicity (all or nothing), Consistency (constraints hold), Isolation (concurrent transactions don’t see half-done work), Durability (committed data survives crashes). *(Day 4)*
+
 **acks=all** — Producer setting: the broker acknowledges a write only after all in-sync replicas have it, so an acknowledged message survives a broker failure. *(Day 2)*
 
 **Adapter** — Infrastructure code that implements a port using a concrete technology (e.g. `KafkaQueue` implements `EventQueue` with aiokafka). *(Day 2)*
 
 **aiokafka** — asyncio-native Python client for Kafka (`AIOKafkaProducer`, `AIOKafkaConsumer`). *(Day 2)*
 
+**Alembic** — SQLAlchemy’s migration tool. Each revision script has `upgrade()`/`downgrade()`; `alembic upgrade head` applies the ones not yet recorded in `alembic_version`. *(Day 4)*
+
 **Ambiguous publish** — A publish that timed out: the message may or may not reach the broker later. The API must answer 503 (retry), accepting that this can create duplicates. *(Day 2)*
 
 **App factory** — A function (`create_app()`) that builds and returns the app instead of creating it at import time; lets tests inject their own settings. *(Day 1)*
+
+**asyncpg** — Fast asyncio PostgreSQL driver; SQLAlchemy uses it via `postgresql+asyncpg://…`. Chosen over psycopg 3 async, which can’t use Windows’ default event loop. *(Day 4)*
 
 **At-least-once delivery** — Every message is processed one or more times: nothing is lost, but duplicates are possible. Comes from committing offsets *after* processing. *(Day 2)*
 
@@ -64,6 +70,8 @@ Alphabetical. Each entry notes the day it was introduced.
 
 **Exactly-once effect** — The goal of this project: even if a message is *delivered* several times, its *effect* (an order paid, a refund recorded) happens once. Achieved by at-least-once delivery + idempotent processing. *(Day 2)*
 
+**Flush** — SQLAlchemy sending pending changes (INSERT/UPDATE) to the database *inside* the open transaction, without committing. We flush the `processed_events` insert immediately so a duplicate fails early. *(Day 4)*
+
 **Healthcheck** — A command Docker runs periodically to decide whether a container is ready (e.g. `pg_isready`, `redis-cli ping`). *(Day 1)*
 
 **HMAC** — Hash-based Message Authentication Code: a hash of a message combined with a shared secret, proving the message came from a secret-holder and wasn’t altered. *(Day 1)*
@@ -76,6 +84,8 @@ Alphabetical. Each entry notes the day it was introduced.
 
 **Idempotent producer** — Kafka producer mode (`enable_idempotence=True`) where the broker discards duplicates caused by the producer’s *own* internal retries. Does not de-duplicate separate publishes of the same event. *(Day 2)*
 
+**IntegrityError** — SQLAlchemy exception for a violated constraint (unique, check, foreign key). We map it to `DuplicateEventError` only when the constraint is `uq_processed_events_event_id`. *(Day 4)*
+
 **Kafka** — A distributed, durable, append-only log used as a message queue. We use the Kafka API via Redpanda. *(Day 1)*
 
 **Lease** — A lock that expires on its own. A worker holds `idem:{event_id} = processing` while applying the event; if it crashes, the lease runs out and another worker can take over. *(Day 3)*
@@ -84,13 +94,19 @@ Alphabetical. Each entry notes the day it was introduced.
 
 **Lifespan** — FastAPI hook that runs code at app startup and shutdown; we start/stop the Kafka producer there. *(Day 2)*
 
+**Lost update** — Two transactions read the same row, both modify it, and the second write overwrites the first (e.g. two refunds on one order). Prevented with `SELECT … FOR UPDATE`. *(Day 4)*
+
 **Manual commit** — The consumer explicitly commits an offset (`consumer.commit(...)`) only after a message has been handled. *(Day 2)*
 
 **Message key** — Optional bytes attached to a Kafka message; messages with the same key always go to the same partition. Ours is `event_id`. *(Day 2)*
 
+**Migration** — A versioned, repeatable script that changes the database schema (and can undo it), so every environment reaches the same schema the same way. *(Day 4)*
+
 **Minor units** — The smallest unit of a currency (cents for USD). Amounts are stored as integers of minor units to avoid floating-point errors. *(Day 1)*
 
 **mypy (strict)** — Static type checker; strict mode requires type hints everywhere and forbids implicit `Any`. *(Day 1)*
+
+**Naming convention (SQLAlchemy)** — Template for constraint names on `MetaData` (e.g. `uq_%(table_name)s_%(column_0_name)s`), giving stable names like `uq_processed_events_event_id` that code and migrations rely on. *(Day 4)*
 
 **Offset** — A message’s sequential position within a partition (0, 1, 2, …). Never reused. *(Day 2)*
 
@@ -102,7 +118,7 @@ Alphabetical. Each entry notes the day it was introduced.
 
 **Port** — An interface the application layer defines for something it needs from outside (e.g. `EventQueue`); implemented by adapters. *(Day 2)*
 
-**PostgreSQL** — Relational database; will store orders/refunds and enforce `UNIQUE(event_id)`. *(Day 1)*
+**PostgreSQL** — Relational database; stores orders, refunds and `processed_events` and enforces `UNIQUE(event_id)` (from Day 4). *(Day 1)*
 
 **Producer** — A client that writes messages to a topic. Our API’s `KafkaQueue` wraps one. *(Day 2)*
 
@@ -118,23 +134,33 @@ Alphabetical. Each entry notes the day it was introduced.
 
 **Rebalance** — Redistribution of partitions among a consumer group’s members when one joins, leaves or dies. *(Day 2)*
 
-**Redis** — In-memory key-value store; will hold short-lived idempotency locks. *(Day 1)*
+**Redis** — In-memory key-value store; holds idempotency leases and done markers (from Day 3) — the fast path in front of Postgres. *(Day 1)*
 
 **Redpanda** — A Kafka-API-compatible streaming platform that runs as a single container without ZooKeeper. *(Day 1)*
 
 **Replay attack** — Re-sending a captured, legitimately signed request. A signature alone doesn’t stop it; idempotency and signed timestamps do. *(Day 1)*
 
+**Repository** — An object that loads and saves domain objects behind a collection-like interface (`orders.get`, `orders.add`), hiding the database. Defined as a port, implemented with SQLAlchemy. *(Day 4)*
+
 **Restart policy** — Docker setting (`restart: unless-stopped`) that restarts a container when its process exits; our worker then resumes from the committed offset. *(Day 2)*
 
 **Retry-After** — HTTP response header telling the client how many seconds to wait before retrying. *(Day 2)*
+
+**Rollback** — Ending a transaction by discarding all its changes, as if it never ran. Our unit of work rolls back on a duplicate, on a business-rule rejection, and on any exit without commit. *(Day 4)*
 
 **ruff** — Fast Python linter and formatter (replaces flake8, isort, black, etc.). *(Day 1)*
 
 **SecretStr** — Pydantic type that hides its value in `repr`/logs (`**********`); read it with `.get_secret_value()`. *(Day 1)*
 
+**SELECT … FOR UPDATE** — A read that locks the selected rows until the transaction ends; other transactions that want to lock or change them wait. Used when loading an order. *(Day 4)*
+
 **SET NX EX** — Redis command form `SET key value NX EX seconds`: write only if the key does Not eXist, with an EXpiry — an atomic “acquire with timeout”. *(Day 3)*
 
+**Source of truth** — The one system whose answer wins when others disagree. For “was this event processed?” it is Postgres’s `UNIQUE(event_id)`; Redis is only a fast cache of that answer. *(Day 4)*
+
 **Strict mode (Pydantic)** — Validation that refuses type coercion, e.g. `"1999"` or `19.99` is not accepted for an `int`. *(Day 1)*
+
+**testcontainers** — Library that starts real services (Postgres, Redis…) in throwaway Docker containers for tests and removes them afterwards. *(Day 4)*
 
 **Timezone-aware datetime** — A datetime that carries a UTC offset (`2026-12-19T10:00:00Z`); unambiguous, unlike a naive datetime. *(Day 1)*
 
@@ -142,7 +168,13 @@ Alphabetical. Each entry notes the day it was introduced.
 
 **Topic** — A named stream of messages in Kafka (ours: `payment-events`), split into partitions. *(Day 2)*
 
+**Transaction** — A group of database statements applied as one unit: `BEGIN` … `COMMIT` (all take effect) or `ROLLBACK` (none do). *(Day 4)*
+
 **TTL (time to live)** — How long a Redis key exists before it is deleted automatically (`EX` seconds; check with `TTL key`). *(Day 3)*
+
+**Unique constraint** — A database rule that no two rows share a value in a column (`UNIQUE(event_id)`); enforced atomically, even for concurrent inserts. Our last line of defence against double processing. *(Day 4)*
+
+**Unit of Work** — Pattern that groups the repositories changed by one operation and owns their single transaction: everything commits together or rolls back together (`SqlAlchemyUnitOfWork`). *(Day 4)*
 
 **Use case** — Application-layer class representing one operation the system performs (e.g. `IngestWebhook`); orchestrates domain objects and ports. *(Day 2)*
 
