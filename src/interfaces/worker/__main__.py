@@ -24,7 +24,7 @@ async def main() -> None:
         with contextlib.suppress(NotImplementedError):
             loop.add_signal_handler(sig, stop.set)
 
-    await run_worker(settings.kafka, stop)
+    await run_worker(settings, stop)
 
 
 if __name__ == "__main__":

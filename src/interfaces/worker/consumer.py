@@ -4,39 +4,83 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 
 from aiokafka import AIOKafkaConsumer, TopicPartition
 from aiokafka.errors import CommitFailedError
 
-from infrastructure.config import KafkaSettings
+from application.use_cases.process_payment_event import ProcessingOutcome, ProcessPaymentEvent
+from infrastructure.config import KafkaSettings, WorkerSettings
+from infrastructure.idempotency.redis_store import RedisIdempotencyStore
 from infrastructure.messaging.codec import EventDecodeError, decode_event
 
 logger = logging.getLogger("payment_events.worker")
 
+# (value, partition, offset) -> handled. Returning means "safe to commit".
+MessageHandler = Callable[[bytes, int, int], Awaitable[None]]
+Sleep = Callable[[float], Awaitable[None]]
 
-def handle_message(value: bytes, partition: int, offset: int) -> None:
-    """Process one message. Day 2: decode and log only — no side effects yet.
 
-    Note: there is NO duplicate check here. The same event_id delivered twice is
-    handled twice. That is the problem the next phases solve.
+class PaymentEventMessageHandler:
+    """Decode a message and run ProcessPaymentEvent until the outcome is final.
+
+    PROCESSED / DUPLICATE -> return (the offset may be committed).
+    IN_PROGRESS           -> another worker holds the lease. Committing now could
+                             lose the event if that worker has crashed, so wait and
+                             try again: either it finishes (-> DUPLICATE) or its
+                             lease expires and we acquire it (-> PROCESSED).
     """
-    try:
-        event = decode_event(value)
-    except EventDecodeError:
-        # Poison message: retrying can never succeed. For now, log and move on
-        # (a dead-letter queue comes in a later phase).
-        logger.exception("skipping undecodable message partition=%s offset=%s", partition, offset)
-        return
 
-    logger.info(
-        "event handled event_id=%s type=%s order_ref=%s amount=%s partition=%s offset=%s",
-        event.event_id,
-        event.type,
-        event.order_ref,
-        event.amount,
-        partition,
-        offset,
-    )
+    def __init__(
+        self,
+        process: ProcessPaymentEvent,
+        lease_poll_seconds: float,
+        sleep: Sleep = asyncio.sleep,
+    ) -> None:
+        self._process = process
+        self._poll = lease_poll_seconds
+        self._sleep = sleep
+
+    async def __call__(self, value: bytes, partition: int, offset: int) -> None:
+        try:
+            event = decode_event(value)
+        except EventDecodeError:
+            # Poison message: retrying can never succeed. For now, log and move on
+            # (a dead-letter queue comes in a later phase).
+            logger.exception(
+                "skipping undecodable message partition=%s offset=%s", partition, offset
+            )
+            return
+
+        waited = False
+        while True:
+            outcome = await self._process.execute(event)
+            if outcome is ProcessingOutcome.PROCESSED:
+                logger.info(
+                    "event processed event_id=%s partition=%s offset=%s",
+                    event.event_id,
+                    partition,
+                    offset,
+                )
+                return
+            if outcome is ProcessingOutcome.DUPLICATE:
+                logger.info(
+                    "duplicate skipped event_id=%s reason=already-done partition=%s offset=%s",
+                    event.event_id,
+                    partition,
+                    offset,
+                )
+                return
+            # IN_PROGRESS: log once at INFO, then quietly poll.
+            logger.log(
+                logging.DEBUG if waited else logging.INFO,
+                "lease held elsewhere, waiting event_id=%s partition=%s offset=%s",
+                event.event_id,
+                partition,
+                offset,
+            )
+            waited = True
+            await self._sleep(self._poll)
 
 
 def build_consumer(settings: KafkaSettings) -> AIOKafkaConsumer:
@@ -52,10 +96,10 @@ def build_consumer(settings: KafkaSettings) -> AIOKafkaConsumer:
     )
 
 
-async def consume_forever(consumer: AIOKafkaConsumer) -> None:
+async def consume_forever(consumer: AIOKafkaConsumer, handle: MessageHandler) -> None:
     """Handle each message, then commit its offset. Runs until cancelled."""
     async for record in consumer:
-        handle_message(record.value, record.partition, record.offset)
+        await handle(record.value, record.partition, record.offset)
         # Commit AFTER handling. The committed offset is the NEXT offset to read,
         # hence +1. A crash before this line means the message is redelivered
         # (at-least-once), never lost.
@@ -76,16 +120,22 @@ async def consume_forever(consumer: AIOKafkaConsumer) -> None:
             )
 
 
-async def run_worker(settings: KafkaSettings, stop: asyncio.Event) -> None:
-    consumer = build_consumer(settings)
+async def run_worker(settings: WorkerSettings, stop: asyncio.Event) -> None:
+    store = RedisIdempotencyStore.from_settings(settings.redis, settings.idempotency)
+    handler = PaymentEventMessageHandler(
+        ProcessPaymentEvent(store), settings.idempotency.lease_poll_seconds
+    )
+    consumer = build_consumer(settings.kafka)
     await consumer.start()
     logger.info(
-        "worker started topic=%s group=%s bootstrap=%s",
-        settings.topic,
-        settings.consumer_group,
-        settings.bootstrap_servers,
+        "worker started topic=%s group=%s bootstrap=%s lease_ttl=%ss done_ttl=%ss",
+        settings.kafka.topic,
+        settings.kafka.consumer_group,
+        settings.kafka.bootstrap_servers,
+        settings.idempotency.lease_ttl_seconds,
+        settings.idempotency.done_ttl_seconds,
     )
-    consume_task = asyncio.create_task(consume_forever(consumer))
+    consume_task = asyncio.create_task(consume_forever(consumer, handler))
     stop_task = asyncio.create_task(stop.wait())
     try:
         done, _ = await asyncio.wait({consume_task, stop_task}, return_when=asyncio.FIRST_COMPLETED)
@@ -97,4 +147,5 @@ async def run_worker(settings: KafkaSettings, stop: asyncio.Event) -> None:
         await asyncio.gather(consume_task, stop_task, return_exceptions=True)
         # Leaves the group cleanly so partitions are reassigned without waiting for a timeout.
         await consumer.stop()
+        await store.close()
         logger.info("worker stopped")
