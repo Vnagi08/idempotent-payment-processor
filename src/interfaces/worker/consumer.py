@@ -11,6 +11,8 @@ from aiokafka.errors import CommitFailedError
 
 from application.use_cases.process_payment_event import ProcessingOutcome, ProcessPaymentEvent
 from infrastructure.config import KafkaSettings, WorkerSettings
+from infrastructure.db.session import create_engine, create_session_factory
+from infrastructure.db.unit_of_work import SqlAlchemyUnitOfWork
 from infrastructure.idempotency.redis_store import RedisIdempotencyStore
 from infrastructure.messaging.codec import EventDecodeError, decode_event
 
@@ -24,7 +26,7 @@ Sleep = Callable[[float], Awaitable[None]]
 class PaymentEventMessageHandler:
     """Decode a message and run ProcessPaymentEvent until the outcome is final.
 
-    PROCESSED / DUPLICATE -> return (the offset may be committed).
+    PROCESSED / DUPLICATE / REJECTED -> return (the offset may be committed).
     IN_PROGRESS           -> another worker holds the lease. Committing now could
                              lose the event if that worker has crashed, so wait and
                              try again: either it finishes (-> DUPLICATE) or its
@@ -65,7 +67,17 @@ class PaymentEventMessageHandler:
                 return
             if outcome is ProcessingOutcome.DUPLICATE:
                 logger.info(
-                    "duplicate skipped event_id=%s reason=already-done partition=%s offset=%s",
+                    "duplicate skipped event_id=%s partition=%s offset=%s",
+                    event.event_id,
+                    partition,
+                    offset,
+                )
+                return
+            if outcome is ProcessingOutcome.REJECTED:
+                # Deterministic business-rule failure: retrying won't help. Nothing was
+                # written. (A dead-letter queue will keep these in a later phase.)
+                logger.warning(
+                    "event rejected event_id=%s partition=%s offset=%s",
                     event.event_id,
                     partition,
                     offset,
@@ -122,8 +134,14 @@ async def consume_forever(consumer: AIOKafkaConsumer, handle: MessageHandler) ->
 
 async def run_worker(settings: WorkerSettings, stop: asyncio.Event) -> None:
     store = RedisIdempotencyStore.from_settings(settings.redis, settings.idempotency)
+    engine = create_engine(settings.database)
+    session_factory = create_session_factory(engine)
+
+    def uow_factory() -> SqlAlchemyUnitOfWork:
+        return SqlAlchemyUnitOfWork(session_factory)
+
     handler = PaymentEventMessageHandler(
-        ProcessPaymentEvent(store), settings.idempotency.lease_poll_seconds
+        ProcessPaymentEvent(store, uow_factory), settings.idempotency.lease_poll_seconds
     )
     consumer = build_consumer(settings.kafka)
     await consumer.start()
@@ -148,4 +166,5 @@ async def run_worker(settings: WorkerSettings, stop: asyncio.Event) -> None:
         # Leaves the group cleanly so partitions are reassigned without waiting for a timeout.
         await consumer.stop()
         await store.close()
+        await engine.dispose()
         logger.info("worker stopped")

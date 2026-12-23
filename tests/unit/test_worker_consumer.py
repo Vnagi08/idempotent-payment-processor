@@ -12,7 +12,7 @@ from aiokafka.errors import CommitFailedError
 from application.use_cases.process_payment_event import ProcessPaymentEvent
 from domain.entities import EventType, PaymentEvent
 from domain.money import Money
-from fakes import InMemoryIdempotencyStore
+from fakes import FakeDatabase, InMemoryIdempotencyStore
 from infrastructure.messaging.codec import encode_event
 from interfaces.worker.consumer import PaymentEventMessageHandler, consume_forever
 
@@ -113,7 +113,8 @@ def _handler(
             on_sleep()
 
     sleep: Callable[[float], Awaitable[None]] = fake_sleep
-    return PaymentEventMessageHandler(ProcessPaymentEvent(store), 0.5, sleep), sleeps
+    use_case = ProcessPaymentEvent(store, FakeDatabase().uow)
+    return PaymentEventMessageHandler(use_case, 0.5, sleep), sleeps
 
 
 async def test_first_delivery_is_processed_and_marked_done() -> None:

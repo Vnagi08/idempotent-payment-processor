@@ -3,6 +3,8 @@
 50 concurrent deliveries of the same event, two stores with identical latency:
   * NaiveGetThenSetStore: GET (round trip) ... then SET (round trip)
   * AtomicSetNxStore:     one round trip; the server checks-and-sets in one step
+Since Day 4 a (fake) database with UNIQUE(event_id) sits behind Redis, so we count
+both how many deliveries reached the database and how often the effect ran.
 `await asyncio.sleep(0)` stands for a network round trip: it lets every other task
 run before this one continues, exactly like waiting for Redis would.
 """
@@ -11,12 +13,14 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from application.ports import IdempotencyStatus
+from application.ports import IdempotencyStatus, UnitOfWork
 from application.use_cases.process_payment_event import ProcessingOutcome, ProcessPaymentEvent
 from domain.entities import EventType, PaymentEvent
 from domain.money import Money
+from fakes import FakeDatabase, FakeUnitOfWork
 
 CONCURRENT_DELIVERIES = 50
 
@@ -69,35 +73,60 @@ class AtomicSetNxStore(NaiveGetThenSetStore):
         return True
 
 
-async def _race(store: NaiveGetThenSetStore) -> tuple[int, Counter[ProcessingOutcome]]:
-    applied: list[str] = []
+@dataclass
+class RaceResult:
+    transactions_opened: int  # deliveries that got past Redis and hit the database
+    times_applied: int  # how often the business effect actually ran
+    outcomes: Counter[ProcessingOutcome]
 
-    async def apply(event: PaymentEvent) -> None:
+
+async def _race(store: NaiveGetThenSetStore) -> RaceResult:
+    applied: list[str] = []
+    db = FakeDatabase()
+    opened = 0
+
+    def uow_factory() -> FakeUnitOfWork:
+        nonlocal opened
+        opened += 1
+        return db.uow()
+
+    async def apply(uow: UnitOfWork, event: PaymentEvent) -> None:
         await round_trip()  # the effect takes time too
         applied.append(event.event_id)
 
-    use_case = ProcessPaymentEvent(store, apply)
+    use_case = ProcessPaymentEvent(store, uow_factory, apply)
     outcomes = await asyncio.gather(
         *(use_case.execute(EVENT) for _ in range(CONCURRENT_DELIVERIES))
     )
-    return len(applied), Counter(outcomes)
+    return RaceResult(opened, len(applied), Counter(outcomes))
 
 
-async def test_naive_get_then_set_double_processes_under_concurrency() -> None:
-    times_applied, outcomes = await _race(NaiveGetThenSetStore())
+async def test_naive_get_then_set_lets_every_delivery_reach_the_database() -> None:
+    result = await _race(NaiveGetThenSetStore())
 
-    print(f"\nnaive GET-then-SET: effect applied {times_applied}x; {dict(outcomes)}")
-    assert times_applied > 1  # the bug: one payment, many effects
-    assert outcomes[ProcessingOutcome.PROCESSED] == times_applied
+    print(
+        f"\nnaive GET-then-SET: {result.transactions_opened} DB transactions, "
+        f"effect applied {result.times_applied}x; {dict(result.outcomes)}"
+    )
+    # Day 3's bug: the Redis check lets all 50 through...
+    assert result.transactions_opened == CONCURRENT_DELIVERIES
+    # ...Day 4's safety net: UNIQUE(event_id) still allows only one effect.
+    assert result.times_applied == 1
+    assert result.outcomes[ProcessingOutcome.PROCESSED] == 1
+    assert result.outcomes[ProcessingOutcome.DUPLICATE] == CONCURRENT_DELIVERIES - 1
 
 
 async def test_set_nx_lets_exactly_one_through() -> None:
-    times_applied, outcomes = await _race(AtomicSetNxStore())
+    result = await _race(AtomicSetNxStore())
 
-    print(f"\nSET NX: effect applied {times_applied}x; {dict(outcomes)}")
-    assert times_applied == 1
-    assert outcomes[ProcessingOutcome.PROCESSED] == 1
-    # Everyone else was told "in progress" (lease held) or "duplicate" (already done).
-    assert outcomes[ProcessingOutcome.IN_PROGRESS] + outcomes[ProcessingOutcome.DUPLICATE] == (
-        CONCURRENT_DELIVERIES - 1
+    print(
+        f"\nSET NX: {result.transactions_opened} DB transaction, "
+        f"effect applied {result.times_applied}x; {dict(result.outcomes)}"
     )
+    assert result.transactions_opened == 1  # Redis stopped the other 49: no DB work
+    assert result.times_applied == 1
+    assert result.outcomes[ProcessingOutcome.PROCESSED] == 1
+    # Everyone else was told "in progress" (lease held) or "duplicate" (already done).
+    assert result.outcomes[ProcessingOutcome.IN_PROGRESS] + result.outcomes[
+        ProcessingOutcome.DUPLICATE
+    ] == (CONCURRENT_DELIVERIES - 1)
