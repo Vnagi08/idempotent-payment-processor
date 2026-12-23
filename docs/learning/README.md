@@ -8,5 +8,6 @@ run/verify.
 |---|---|---|---|
 | 1 | 19 Dec | [day1-setup-domain-api.md](day1-setup-domain-api.md) | Project skeleton, pure domain model (Money, entities), HMAC-signed webhook API returning 202 |
 | 2 | 20–22 Dec | [day2-kafka.md](day2-kafka.md) | Kafka: EventQueue port + KafkaQueue adapter, 202/503, worker with manual commits, Docker, duplicate demo |
+| 3 | 23 Dec | [day3-redis-idempotency.md](day3-redis-idempotency.md) | Redis idempotency: SET NX EX leases, done markers, ProcessPaymentEvent, race demo, duplicates processed once |
 
 Reference: [glossary.md](glossary.md) — every term introduced, alphabetical.

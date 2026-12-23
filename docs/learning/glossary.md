@@ -24,11 +24,15 @@ Alphabetical. Each entry notes the day it was introduced.
 
 **At-most-once delivery** — Every message is processed zero or one times: no duplicates, but messages can be lost. Comes from committing offsets *before* processing. *(Day 2)*
 
+**Atomic operation** — An operation that happens entirely or not at all, with no other operation able to run in the middle of it. Redis’s `SET … NX EX` is atomic because Redis executes commands one at a time. *(Day 3)*
+
 **Auto commit** — Consumer mode where offsets are committed periodically in the background, regardless of whether processing finished. We turn it off. *(Day 2)*
 
 **Bootstrap servers** — The broker address(es) a Kafka client contacts first to discover the cluster (`localhost:19092` on the host, `redpanda:9092` inside compose). *(Day 2)*
 
 **Broker** — A Kafka server that stores partitions and serves producers and consumers. Redpanda runs one broker locally. *(Day 2)*
+
+**Check-then-act** — The race-prone pattern “read a value, decide, then write” in separate steps (e.g. `GET` then `SET`); others can act in the gap. Fixed by an atomic operation. *(Day 3)*
 
 **Clean Architecture** — Organising code in concentric layers (domain → application → infrastructure → interfaces) so business rules don’t depend on frameworks or I/O. *(Day 1)*
 
@@ -52,6 +56,8 @@ Alphabetical. Each entry notes the day it was introduced.
 
 **Domain error** — An exception representing a broken business rule (e.g. `RefundExceedsPaidAmountError`), independent of HTTP or database concerns. *(Day 1)*
 
+**Done marker** — The Redis value `done` under `idem:{event_id}`, kept for the done TTL (7 days); any later copy of the event is skipped as a duplicate. *(Day 3)*
+
 **Entity** — A domain object with an identity that persists while its state changes (e.g. `Order` identified by `order_ref`). *(Day 1)*
 
 **Event ID** — The provider’s unique identifier for a webhook event (`event_id`); the key on which idempotency is built. *(Day 1)*
@@ -66,9 +72,15 @@ Alphabetical. Each entry notes the day it was introduced.
 
 **Idempotency** — The property that doing an operation many times has the same effect as doing it once; the core goal of this project. *(Day 1)*
 
+**Idempotency key** — The value used to recognise repeats of the same operation. Ours is the provider’s `event_id`, stored in Redis as `idem:{event_id}`. *(Day 3)*
+
 **Idempotent producer** — Kafka producer mode (`enable_idempotence=True`) where the broker discards duplicates caused by the producer’s *own* internal retries. Does not de-duplicate separate publishes of the same event. *(Day 2)*
 
 **Kafka** — A distributed, durable, append-only log used as a message queue. We use the Kafka API via Redpanda. *(Day 1)*
+
+**Lease** — A lock that expires on its own. A worker holds `idem:{event_id} = processing` while applying the event; if it crashes, the lease runs out and another worker can take over. *(Day 3)*
+
+**Lease TTL** — How long a lease lasts (30 s by default). Longer than the slowest normal processing, shorter than Kafka’s poll interval. *(Day 3)*
 
 **Lifespan** — FastAPI hook that runs code at app startup and shutdown; we start/stop the Kafka producer there. *(Day 2)*
 
@@ -81,6 +93,8 @@ Alphabetical. Each entry notes the day it was introduced.
 **mypy (strict)** — Static type checker; strict mode requires type hints everywhere and forbids implicit `Any`. *(Day 1)*
 
 **Offset** — A message’s sequential position within a partition (0, 1, 2, …). Never reused. *(Day 2)*
+
+**Orphaned lease** — A lease left behind by a worker that crashed before finishing; nobody can process the event until it expires. *(Day 3)*
 
 **Partition** — An ordered, append-only slice of a topic. Ordering is guaranteed only within a partition; partitions are the unit of parallelism. *(Day 2)*
 
@@ -97,6 +111,8 @@ Alphabetical. Each entry notes the day it was introduced.
 **Pydantic** — Library that validates and parses data into typed models; used at the HTTP boundary. *(Day 1)*
 
 **pydantic-settings** — Pydantic extension that loads typed configuration from environment variables and `.env` files. *(Day 1)*
+
+**Race condition** — A bug whose outcome depends on the timing of concurrent operations (e.g. 50 workers all seeing “not processed yet”). *(Day 3)*
 
 **Raw body** — The exact bytes of an HTTP request body, before any parsing. Signatures must be verified over it. *(Day 1)*
 
@@ -116,6 +132,8 @@ Alphabetical. Each entry notes the day it was introduced.
 
 **SecretStr** — Pydantic type that hides its value in `repr`/logs (`**********`); read it with `.get_secret_value()`. *(Day 1)*
 
+**SET NX EX** — Redis command form `SET key value NX EX seconds`: write only if the key does Not eXist, with an EXpiry — an atomic “acquire with timeout”. *(Day 3)*
+
 **Strict mode (Pydantic)** — Validation that refuses type coercion, e.g. `"1999"` or `19.99` is not accepted for an `int`. *(Day 1)*
 
 **Timezone-aware datetime** — A datetime that carries a UTC offset (`2026-12-19T10:00:00Z`); unambiguous, unlike a naive datetime. *(Day 1)*
@@ -124,8 +142,12 @@ Alphabetical. Each entry notes the day it was introduced.
 
 **Topic** — A named stream of messages in Kafka (ours: `payment-events`), split into partitions. *(Day 2)*
 
+**TTL (time to live)** — How long a Redis key exists before it is deleted automatically (`EX` seconds; check with `TTL key`). *(Day 3)*
+
 **Use case** — Application-layer class representing one operation the system performs (e.g. `IngestWebhook`); orchestrates domain objects and ports. *(Day 2)*
 
 **Value object** — An immutable domain object defined only by its values and compared by value (e.g. `Money`). *(Day 1)*
 
 **Webhook** — An HTTP callback: the provider POSTs an event to our URL when something happens (e.g. `payment.succeeded`). *(Day 1)*
+
+**Zombie worker** — A worker that seems dead (paused, partitioned) but resumes later and finishes its work after its lease expired and another worker took over — causing a double effect. Guarded against by the database on Day 4. *(Day 3)*
