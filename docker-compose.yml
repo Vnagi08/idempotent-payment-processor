@@ -61,8 +61,21 @@ services:
         || rpk topic create ${KAFKA_TOPIC:-payment-events} --partitions 3 -X brokers=redpanda:9092
     restart: "no"
 
-  api:
+  # One-shot job: bring the schema to the latest Alembic revision before the app
+  # starts. Idempotent: at head it does nothing. api/worker wait for it to succeed.
+  migrate:
     build: .
+    image: payment-events:dev
+    command: ["alembic", "upgrade", "head"]
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-payments}:${POSTGRES_PASSWORD:-payments}@postgres:5432/${POSTGRES_DB:-payments}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  api:
     image: payment-events:dev
     restart: unless-stopped
     env_file: .env
@@ -74,6 +87,8 @@ services:
     depends_on:
       redpanda-init:
         condition: service_completed_successfully
+      migrate:
+        condition: service_completed_successfully  # also: migrate builds the shared image
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
       interval: 5s
@@ -89,13 +104,14 @@ services:
     environment:
       KAFKA_BOOTSTRAP_SERVERS: redpanda:9092
       REDIS_URL: redis://redis:6379/0
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-payments}:${POSTGRES_PASSWORD:-payments}@postgres:5432/${POSTGRES_DB:-payments}
     depends_on:
       redpanda-init:
         condition: service_completed_successfully
       redis:
         condition: service_healthy
-      api:
-        condition: service_started  # api builds the shared image first
+      migrate:
+        condition: service_completed_successfully  # schema is at head before consuming
 
 volumes:
   pgdata:

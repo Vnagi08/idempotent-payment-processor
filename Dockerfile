@@ -20,6 +20,10 @@ RUN python -c "import tomllib; print('\n'.join(tomllib.load(open('pyproject.toml
 COPY src ./src
 RUN pip install --no-deps .
 
+# 3) Migrations — run by the one-shot `migrate` compose service (`alembic upgrade head`).
+COPY alembic.ini ./
+COPY migrations ./migrations
+
 RUN useradd --create-home --uid 10001 app
 USER app
 
