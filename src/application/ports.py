@@ -6,9 +6,11 @@ EventQueue). The application depends only on these abstractions.
 
 from __future__ import annotations
 
-from typing import Literal, Protocol
+from collections.abc import Callable
+from types import TracebackType
+from typing import Literal, Protocol, Self
 
-from domain.entities import PaymentEvent
+from domain.entities import Order, PaymentEvent, Refund
 
 IdempotencyStatus = Literal["processing", "done"]
 
@@ -50,3 +52,67 @@ class IdempotencyStore(Protocol):
     async def get_status(self, event_id: str) -> IdempotencyStatus | None:
         """'processing' (lease held), 'done', or None (never seen / lease expired)."""
         ...
+
+
+# ----------------------------------------------------------------- persistence
+
+
+class DuplicateEventError(Exception):
+    """processed_events already contains this event_id: its effect was committed before."""
+
+
+class OrderRepository(Protocol):
+    async def get(self, order_ref: str) -> Order | None: ...
+
+    async def add(self, order: Order) -> None: ...
+
+    async def update(self, order: Order) -> None: ...
+
+
+class RefundRepository(Protocol):
+    async def add(self, refund: Refund) -> None: ...
+
+
+class ProcessedEventRepository(Protocol):
+    async def add(self, event: PaymentEvent) -> None:
+        """Record that `event`'s effect is part of this transaction.
+
+        Raises DuplicateEventError if the event_id was already recorded (the
+        database's UNIQUE constraint is the source of truth).
+        """
+        ...
+
+
+class UnitOfWork(Protocol):
+    """One database transaction spanning several repositories.
+
+    async with uow_factory() as uow:
+        ...writes via uow.orders / uow.refunds / uow.processed_events...
+        await uow.commit()          # all writes become visible together
+    # leaving the block without commit() (or with an exception) rolls everything back
+    """
+
+    @property
+    def orders(self) -> OrderRepository: ...
+
+    @property
+    def refunds(self) -> RefundRepository: ...
+
+    @property
+    def processed_events(self) -> ProcessedEventRepository: ...
+
+    async def __aenter__(self) -> Self: ...
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None: ...
+
+    async def commit(self) -> None: ...
+
+    async def rollback(self) -> None: ...
+
+
+UnitOfWorkFactory = Callable[[], UnitOfWork]

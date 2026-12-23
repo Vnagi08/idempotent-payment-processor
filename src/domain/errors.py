@@ -19,3 +19,7 @@ class InvalidOrderStateError(DomainError):
 
 class RefundExceedsPaidAmountError(DomainError):
     """A refund would make the total refunded larger than what was paid."""
+
+
+class UnknownOrderError(DomainError):
+    """An event refers to an order that does not exist."""

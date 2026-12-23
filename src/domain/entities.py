@@ -69,6 +69,17 @@ class Order:
     def __post_init__(self) -> None:
         self.refunded = Money.zero(self.total.currency)
 
+    @classmethod
+    def restore(cls, order_ref: str, total: Money, status: OrderStatus, refunded: Money) -> Order:
+        """Rebuild an existing order from storage (constructor is for NEW orders)."""
+        if refunded.currency != total.currency:
+            raise CurrencyMismatchError(f"{refunded.currency} vs {total.currency}")
+        if refunded > total:
+            raise RefundExceedsPaidAmountError(f"order {order_ref}: refunded {refunded} > {total}")
+        order = cls(order_ref=order_ref, total=total, status=status)
+        order.refunded = refunded
+        return order
+
     def mark_paid(self, amount: Money) -> None:
         if self.status is not OrderStatus.PENDING:
             raise InvalidOrderStateError(
