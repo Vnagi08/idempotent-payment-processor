@@ -1,52 +1,20 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 
 import pytest
 from aiokafka import TopicPartition
-from aiokafka.errors import CommitFailedError
 
 from application.use_cases.process_payment_event import ProcessPaymentEvent
 from domain.entities import EventType, PaymentEvent
 from domain.money import Money
-from fakes import FakeDatabase, InMemoryIdempotencyStore
+from fakes import FakeConsumer, FakeDatabase, FakeRecord, InMemoryIdempotencyStore
 from infrastructure.messaging.codec import encode_event
 from interfaces.worker.consumer import PaymentEventMessageHandler, consume_forever
 
 TOPIC = "payment-events"
-
-
-@dataclass
-class FakeRecord:
-    topic: str
-    partition: int
-    offset: int
-    value: bytes
-
-
-class FakeConsumer:
-    """Yields the given records; optionally rejects the first N commits."""
-
-    def __init__(self, records: list[FakeRecord], reject_first_commits: int = 0) -> None:
-        self._records = records
-        self._reject = reject_first_commits
-        self.committed: list[dict[TopicPartition, int]] = []
-
-    def __aiter__(self) -> AsyncIterator[FakeRecord]:
-        return self._iterate()
-
-    async def _iterate(self) -> AsyncIterator[FakeRecord]:
-        for record in self._records:
-            yield record
-
-    async def commit(self, offsets: dict[TopicPartition, int]) -> None:
-        if self._reject > 0:
-            self._reject -= 1
-            raise CommitFailedError("group rebalanced (simulated)")
-        self.committed.append(offsets)
 
 
 def _event(event_id: str = "evt_1") -> PaymentEvent:

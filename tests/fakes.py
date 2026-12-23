@@ -3,11 +3,51 @@
 from __future__ import annotations
 
 import copy
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from types import TracebackType
 from typing import Self
 
+from aiokafka import TopicPartition
+from aiokafka.errors import CommitFailedError
+
 from application.ports import DuplicateEventError, EventPublishError, IdempotencyStatus
 from domain.entities import Order, PaymentEvent, Refund
+
+# ----------------------------------------------------------------- kafka consumer
+
+
+@dataclass
+class FakeRecord:
+    topic: str
+    partition: int
+    offset: int
+    value: bytes
+
+
+class FakeConsumer:
+    """Stands in for AIOKafkaConsumer: yields the given records; records commits.
+
+    Can reject the first N commits with CommitFailedError (a rebalance).
+    """
+
+    def __init__(self, records: list[FakeRecord], reject_first_commits: int = 0) -> None:
+        self._records = records
+        self._reject = reject_first_commits
+        self.committed: list[dict[TopicPartition, int]] = []
+
+    def __aiter__(self) -> AsyncIterator[FakeRecord]:
+        return self._iterate()
+
+    async def _iterate(self) -> AsyncIterator[FakeRecord]:
+        for record in self._records:
+            yield record
+
+    async def commit(self, offsets: dict[TopicPartition, int]) -> None:
+        if self._reject > 0:
+            self._reject -= 1
+            raise CommitFailedError("group rebalanced (simulated)")
+        self.committed.append(offsets)
 
 
 class InMemoryEventQueue:
