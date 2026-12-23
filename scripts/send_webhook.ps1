@@ -5,10 +5,12 @@
     .\scripts\send_webhook.ps1                     # valid signature   -> 202
     .\scripts\send_webhook.ps1 -BadSignature       # wrong secret      -> 401
     .\scripts\send_webhook.ps1 -EventId evt_dup_1  # choose the event id
+    .\scripts\send_webhook.ps1 -OrderRef ord_7     # choose the order
 #>
 param(
     [string]$Url = "http://127.0.0.1:$(if ($env:API_PORT) { $env:API_PORT } else { '8000' })/webhooks/payments",
     [string]$EventId = "evt_$([guid]::NewGuid().ToString('N').Substring(0, 12))",
+    [string]$OrderRef = 'ord_42',
     [switch]$BadSignature
 )
 
@@ -26,7 +28,7 @@ $payload = [ordered]@{
     type       = 'payment.succeeded'
     amount     = 1999
     currency   = 'USD'
-    order_ref  = 'ord_42'
+    order_ref  = $OrderRef
     created_at = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
 } | ConvertTo-Json -Compress
 
