@@ -8,12 +8,13 @@
     .\tasks.ps1 logs worker   # follow logs of one service (or all, if omitted)
     .\tasks.ps1 run           # run the API on the host, http://127.0.0.1:8000 (override with $env:API_PORT)
     .\tasks.ps1 worker        # run the worker on the host
+    .\tasks.ps1 migrate       # apply DB migrations (alembic upgrade head) using DATABASE_URL
     .\tasks.ps1 test          # run pytest
     .\tasks.ps1 lint          # ruff check + ruff format --check + mypy
 #>
 param(
     [Parameter(Mandatory = $true, Position = 0)]
-    [ValidateSet('install', 'up', 'down', 'logs', 'run', 'worker', 'test', 'lint')]
+    [ValidateSet('install', 'up', 'down', 'logs', 'run', 'worker', 'migrate', 'test', 'lint')]
     [string]$Task,
 
     [Parameter(Position = 1)]
@@ -64,6 +65,7 @@ switch ($Task) {
             '--app-dir', 'src', '--host', '127.0.0.1', '--port', $ApiPort, '--reload')
     }
     'worker' { Assert-Venv; Invoke-Step $Py @('-m', 'interfaces.worker') }
+    'migrate' { Assert-Venv; Invoke-Step $Py @('-m', 'alembic', 'upgrade', 'head') }
     'test' { Assert-Venv; Invoke-Step $Py @('-m', 'pytest') }
     'lint' {
         Assert-Venv
