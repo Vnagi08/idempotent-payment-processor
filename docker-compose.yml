@@ -88,9 +88,12 @@ services:
     env_file: .env
     environment:
       KAFKA_BOOTSTRAP_SERVERS: redpanda:9092
+      REDIS_URL: redis://redis:6379/0
     depends_on:
       redpanda-init:
         condition: service_completed_successfully
+      redis:
+        condition: service_healthy
       api:
         condition: service_started  # api builds the shared image first
 
