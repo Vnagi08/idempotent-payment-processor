@@ -21,6 +21,16 @@ class KafkaSettings(BaseSettings):
     publish_timeout_seconds: float = Field(default=5.0, gt=0)
 
 
+class DatabaseSettings(BaseSettings):
+    """PostgreSQL connection, from DATABASE_URL (SQLAlchemy URL, asyncpg driver)."""
+
+    model_config = SettingsConfigDict(env_prefix="DATABASE_", env_file=".env", extra="ignore")
+
+    url: str = "postgresql+asyncpg://payments:payments@localhost:5432/payments"
+    pool_size: int = Field(default=5, gt=0)
+    echo_sql: bool = False
+
+
 class RedisSettings(BaseSettings):
     """Redis connection, from REDIS_URL."""
 
@@ -75,3 +85,4 @@ class WorkerSettings(BaseSettings):
     kafka: KafkaSettings = Field(default_factory=KafkaSettings)
     redis: RedisSettings = Field(default_factory=RedisSettings)
     idempotency: IdempotencySettings = Field(default_factory=IdempotencySettings)
+    database: DatabaseSettings = Field(default_factory=DatabaseSettings)

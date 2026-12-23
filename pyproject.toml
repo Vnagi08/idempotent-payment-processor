@@ -14,12 +14,16 @@ dependencies = [
     "pydantic-settings>=2.4",
     "aiokafka>=0.11",
     "redis>=5.0",
+    "sqlalchemy[asyncio]>=2.0.30",
+    "asyncpg>=0.29",
+    "alembic>=1.13",
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest>=8.3",
     "pytest-asyncio>=0.24",
+    "testcontainers[postgres,redis]>=4.8",
     "httpx2>=2.18",  # required by FastAPI/Starlette's TestClient
     "ruff>=0.6",
     "mypy>=1.11",
@@ -75,5 +79,8 @@ init_typed = true
 testpaths = ["tests"]
 pythonpath = ["src"]
 addopts = "-ra --strict-markers"
+markers = [
+    "integration: needs Docker (testcontainers); run only these with `-m integration`",
+]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
