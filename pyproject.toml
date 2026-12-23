@@ -13,6 +13,7 @@ dependencies = [
     "pydantic>=2.8",
     "pydantic-settings>=2.4",
     "aiokafka>=0.11",
+    "redis>=5.0",
 ]
 
 [project.optional-dependencies]
