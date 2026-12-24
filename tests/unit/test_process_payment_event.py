@@ -83,8 +83,8 @@ async def test_failed_effect_is_not_marked_done(event: PaymentEvent) -> None:
         await _use_case(store, apply).execute(event)
 
     assert store.mark_done_calls == []
-    # The lease stays until its TTL runs out; nobody else can take it meanwhile.
-    assert await store.get_status("evt_1") == "processing"
+    # Lease given back, so the redelivery after the crash need not wait out the TTL.
+    assert await store.get_status("evt_1") is None
 
 
 async def test_after_failure_and_lease_expiry_a_redelivery_processes_it(

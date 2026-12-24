@@ -129,7 +129,7 @@ async def test_failed_business_write_rolls_back_processed_events_row(
     assert db.pending_event_ids == set()
     assert db.commits == 0
     assert store.mark_done_calls == []  # not done: a redelivery must retry it
-    assert store.status["evt_pay_1"] == "processing"  # lease expires on its own
+    assert "evt_pay_1" not in store.status  # lease released for the redelivery
 
 
 async def test_after_rolled_back_failure_the_event_can_be_processed(
@@ -219,8 +219,8 @@ async def test_mark_done_failing_after_commit_releases_lease_then_db_detects_dup
 ) -> None:
     store.fail_next("mark_done", IdempotencyStoreError("redis timeout (simulated)"))
 
-    with pytest.raises(IdempotencyStoreError):
-        await use_case.execute(_event())
+    # Not raised: the effect is durable, so this IS processed (degraded, not failed).
+    assert await use_case.execute(_event()) is ProcessingOutcome.PROCESSED
     assert len(db.orders) == 1  # the effect DID commit
     assert "evt_pay_1" not in store.status  # lease released
 

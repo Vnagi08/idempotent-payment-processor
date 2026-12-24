@@ -148,7 +148,7 @@ async def test_dead_letter_records_attempts_when_permanent_follows_transient(
 ) -> None:
     handler = world.handler()
     await handler(encode_event(_event("evt_pay_1")), SOURCE)
-    world.store.fail_next("try_acquire", IdempotencyStoreError("redis blip (simulated)"))
+    world.db.fail_next_begins = [PersistenceUnavailableError("postgres blip (simulated)")]
 
     await handler(encode_event(_event("evt_pay_2")), SOURCE)
 
@@ -173,13 +173,20 @@ async def test_transient_db_failure_is_retried_until_it_succeeds(world: World) -
     assert world.store.status["evt_1"] == "done"
 
 
-async def test_transient_redis_failure_is_retried(world: World) -> None:
+async def test_redis_down_is_not_retried_the_database_decides(world: World) -> None:
+    # Day 6 degraded mode: a Redis outage no longer costs retries (it used to).
     world.store.fail_next("try_acquire", IdempotencyStoreError("redis down"), times=2)
+    world.store.fail_next("mark_done", IdempotencyStoreError("redis down"), times=2)
+    handler = world.handler()
+    payload = encode_event(_event())
 
-    outcome = await world.handler()(encode_event(_event()), SOURCE)
+    first = await handler(payload, SOURCE)
+    second = await handler(payload, SOURCE)  # a duplicate while Redis is still down
 
-    assert outcome is MessageOutcome.PROCESSED
-    assert len(world.sleeps) == 2
+    assert (first, second) == (MessageOutcome.PROCESSED, MessageOutcome.DUPLICATE)
+    assert world.sleeps == []
+    assert len(world.db.orders) == 1  # UNIQUE(event_id) kept it exactly once
+    assert world.dlq.letters == []
 
 
 async def test_retry_stops_at_max_attempts_and_is_not_dead_lettered(world: World) -> None:

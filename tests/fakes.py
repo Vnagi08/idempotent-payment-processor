@@ -187,6 +187,8 @@ class FakeDatabase:
         # Each commit() pops one of these and raises it instead of committing
         # (the database "dies" at commit time; nothing becomes visible).
         self.fail_next_commits: list[Exception] = []
+        # Each transaction start pops one of these and raises it (no connection).
+        self.fail_next_begins: list[Exception] = []
 
     def uow(self) -> FakeUnitOfWork:
         return FakeUnitOfWork(self)
@@ -242,6 +244,8 @@ class FakeUnitOfWork:
         self.processed_events = _FakeProcessedEvents(self)
 
     async def __aenter__(self) -> Self:
+        if self.db.fail_next_begins:
+            raise self.db.fail_next_begins.pop(0)
         self.staged_orders = copy.deepcopy(self.db.orders)
         self.staged_refunds = dict(self.db.refunds)
         self.staged_event_ids = []

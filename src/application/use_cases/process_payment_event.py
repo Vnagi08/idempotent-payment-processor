@@ -14,7 +14,14 @@ Failures (see application/errors.py):
                        instead of waiting out the TTL), then re-raise for the retrier
     DomainError     -> rolled back, raised as BusinessRuleViolationError (permanent);
                        the lease is kept until the caller has dead-lettered the event
-    anything else   -> re-raised; the lease expires on its own
+    anything else   -> lease released (best effort), re-raised
+
+Degraded mode — Redis unavailable (IdempotencyStoreError):
+    try_acquire / get_status fail -> skip the fast path, run step 2 without a lease.
+        Still exactly once: concurrent copies race on UNIQUE(event_id), one wins, the
+        rest get DUPLICATE. Only the "saves DB work" benefit is lost.
+    mark_done fails after a commit -> warn and return the outcome. The effect IS
+        durable; raising would only make a retry rediscover it as a DB duplicate.
 """
 
 from __future__ import annotations
@@ -23,7 +30,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from enum import StrEnum
 
-from application.errors import BusinessRuleViolationError, TransientError
+from application.errors import BusinessRuleViolationError
 from application.observability import DuplicateLayer, Metrics, NullMetrics, annotate
 from application.ports import (
     DuplicateEventError,
@@ -64,9 +71,15 @@ class ProcessPaymentEvent:
 
     async def execute(self, event: PaymentEvent) -> ProcessingOutcome:
         # 1) Fast path. Only the atomic acquire is trustworthy under concurrency.
-        lease = await self._store.try_acquire(event.event_id)
+        try:
+            lease = await self._store.try_acquire(event.event_id)
+        except IdempotencyStoreError as exc:
+            return await self._degraded(event, "try_acquire", exc)
         if lease is None:
-            status = await self._store.get_status(event.event_id)
+            try:
+                status = await self._store.get_status(event.event_id)
+            except IdempotencyStoreError as exc:
+                return await self._degraded(event, "get_status", exc)
             if status == "done":
                 self._skipped("redis")
                 return ProcessingOutcome.DUPLICATE
@@ -81,15 +94,47 @@ class ProcessPaymentEvent:
             # 2) Source of truth. If this fails we do NOT mark done; the DB rejects a
             #    repeat of anything that did commit.
             outcome = await self._commit_effect(event)
-            # 3) Remember it — also when the DB says DUPLICATE (e.g. we crashed after
-            #    the commit last time): the event IS done, later copies stop at step 1.
-            await self._store.mark_done(event.event_id)
-        except TransientError:
-            # Our retry (or a redelivery) would otherwise find our own stale lease and
-            # wait up to a full TTL. Give it back — but only if it is still ours.
+        except BusinessRuleViolationError:
+            raise  # lease kept: the caller dead-letters, then marks the event dead
+        except BaseException:
+            # TransientError: our retry (or a redelivery) would otherwise find our own
+            # stale lease and wait up to a full TTL. Unclassified: the same for the
+            # redelivery after the crash. Give it back — but only if it is still ours.
+            # (Hard process death runs no cleanup at all: then the TTL frees it.)
             await self._release(lease)
             raise
+        # 3) Remember it — also when the DB says DUPLICATE (e.g. we crashed after
+        #    the commit last time): the event IS done, later copies stop at step 1.
+        if not await self._remember_done(event.event_id):
+            await self._release(lease)  # don't leave 'processing' behind for a full TTL
         return outcome
+
+    async def _degraded(
+        self, event: PaymentEvent, operation: str, exc: IdempotencyStoreError
+    ) -> ProcessingOutcome:
+        """Redis is down: the database alone decides (UNIQUE guarantees exactly once)."""
+        logger.warning(
+            "redis unavailable, degraded mode: skipping the fast path",
+            extra={"redis_operation": operation, "error": repr(exc), "degraded": True},
+        )
+        annotate(degraded=True)
+        self._metrics.redis_unavailable(operation)
+        outcome = await self._commit_effect(event)
+        await self._remember_done(event.event_id)
+        return outcome
+
+    async def _remember_done(self, event_id: str) -> bool:
+        try:
+            await self._store.mark_done(event_id)
+        except IdempotencyStoreError as exc:
+            # The DB commit already happened; a later copy is caught by UNIQUE instead.
+            logger.warning(
+                "could not mark event done (database stays the source of truth)",
+                extra={"redis_operation": "mark_done", "error": repr(exc), "degraded": True},
+            )
+            self._metrics.redis_unavailable("mark_done")
+            return False
+        return True
 
     def _skipped(self, layer: DuplicateLayer) -> None:
         annotate(duplicate_layer=layer)
