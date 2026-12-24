@@ -6,14 +6,20 @@ import asyncio
 import contextlib
 import signal
 
+from prometheus_client import start_http_server
+
 from infrastructure.config import WorkerSettings
 from infrastructure.logging_config import configure_logging
+from infrastructure.metrics import metrics_for
 from interfaces.worker.consumer import run_worker
 
 
 async def main() -> None:
     settings = WorkerSettings()
     configure_logging(settings.log_level, settings.log_format)
+    # Prometheus scrapes GET :<metrics_port>/metrics (a small HTTP server thread).
+    start_http_server(settings.metrics_port)
+    metrics = metrics_for()
 
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -22,7 +28,7 @@ async def main() -> None:
         with contextlib.suppress(NotImplementedError):
             loop.add_signal_handler(sig, stop.set)
 
-    await run_worker(settings, stop)
+    await run_worker(settings, stop, metrics)
 
 
 if __name__ == "__main__":

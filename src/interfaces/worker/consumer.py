@@ -9,7 +9,7 @@ from collections.abc import Awaitable, Callable
 from aiokafka import AIOKafkaConsumer, TopicPartition
 from aiokafka.errors import CommitFailedError
 
-from application.observability import log_context
+from application.observability import Metrics, NullMetrics, log_context
 from application.ports import MessageSource
 from application.retry import Retrier
 from application.use_cases.handle_event_message import HandleEventMessage, MessageOutcome
@@ -101,7 +101,10 @@ async def consume_forever(consumer: AIOKafkaConsumer, handle: MessageHandler) ->
             )
 
 
-async def run_worker(settings: WorkerSettings, stop: asyncio.Event) -> None:
+async def run_worker(
+    settings: WorkerSettings, stop: asyncio.Event, metrics: Metrics | None = None
+) -> None:
+    metrics = metrics or NullMetrics()
     store = RedisIdempotencyStore.from_settings(settings.redis, settings.idempotency)
     engine = create_engine(settings.database)
     session_factory = create_session_factory(engine)
@@ -113,11 +116,12 @@ async def run_worker(settings: WorkerSettings, stop: asyncio.Event) -> None:
     handler = PaymentEventMessageHandler(
         HandleEventMessage(
             decode=decode_event,
-            process=ProcessPaymentEvent(store, uow_factory),
+            process=ProcessPaymentEvent(store, uow_factory, metrics=metrics),
             dead_letters=dead_letters,
             store=store,
-            retrier=Retrier(settings.retry.policy()),
+            retrier=Retrier(settings.retry.policy(), metrics=metrics),
             lease_poll_seconds=settings.idempotency.lease_poll_seconds,
+            metrics=metrics,
         )
     )
     consumer = build_consumer(settings.kafka)

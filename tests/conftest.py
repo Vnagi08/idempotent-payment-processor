@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from prometheus_client import CollectorRegistry
 from pydantic import SecretStr
 
 from fakes import InMemoryEventQueue
@@ -52,7 +53,8 @@ def client(queue: InMemoryEventQueue) -> TestClient:
         kafka=KafkaSettings(_env_file=None),
         _env_file=None,
     )
-    return TestClient(create_app(settings, queue=queue))
+    # A fresh registry per test: counters start at zero and never collide.
+    return TestClient(create_app(settings, queue=queue, registry=CollectorRegistry()))
 
 
 class _JsonCollector(logging.Handler):

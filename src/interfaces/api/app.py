@@ -14,14 +14,16 @@ from contextlib import asynccontextmanager
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request, Response, status
 from fastapi.exceptions import RequestValidationError
+from prometheus_client import CONTENT_TYPE_LATEST, REGISTRY, CollectorRegistry, generate_latest
 from pydantic import ValidationError
 
-from application.observability import annotate, log_context
+from application.observability import Metrics, annotate, log_context
 from application.ports import EventPublishError, EventQueue
 from application.use_cases.ingest_webhook import IngestWebhook
 from infrastructure.config import ApiSettings
 from infrastructure.logging_config import configure_logging
 from infrastructure.messaging.kafka_queue import KafkaQueue
+from infrastructure.metrics import metrics_for
 from interfaces.api.schemas import AcceptedResponse, PaymentWebhook
 from interfaces.api.signature import SIGNATURE_HEADER, verify_signature
 
@@ -31,13 +33,22 @@ RETRY_AFTER_SECONDS = "5"
 REQUEST_ID_HEADER = "X-Request-ID"
 
 
-def build_router(settings: ApiSettings, ingest: IngestWebhook) -> APIRouter:
+def build_router(
+    settings: ApiSettings,
+    ingest: IngestWebhook,
+    metrics: Metrics,
+    registry: CollectorRegistry,
+) -> APIRouter:
     router = APIRouter()
     secret = settings.webhook_secret.get_secret_value().encode()
 
     @router.get("/health")
     async def health() -> dict[str, str]:
         return {"status": "ok"}
+
+    @router.get("/metrics", include_in_schema=False)
+    async def prometheus_metrics() -> Response:
+        return Response(generate_latest(registry), media_type=CONTENT_TYPE_LATEST)
 
     @router.post(
         "/webhooks/payments",
@@ -50,6 +61,7 @@ def build_router(settings: ApiSettings, ingest: IngestWebhook) -> APIRouter:
 
         # 2) Authenticate before parsing — never spend effort on unauthenticated input.
         if not verify_signature(secret, body, request.headers.get(SIGNATURE_HEADER)):
+            metrics.event_received("invalid_signature")
             annotate(outcome="invalid_signature")
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="invalid signature")
 
@@ -57,6 +69,7 @@ def build_router(settings: ApiSettings, ingest: IngestWebhook) -> APIRouter:
         try:
             webhook = PaymentWebhook.model_validate_json(body)
         except ValidationError as exc:
+            metrics.event_received("invalid_payload")
             annotate(outcome="invalid_payload", errors=exc.error_count())
             # Re-raise as FastAPI's own error type -> standard 422 response body.
             raise RequestValidationError(exc.errors(include_url=False)) from exc
@@ -68,6 +81,7 @@ def build_router(settings: ApiSettings, ingest: IngestWebhook) -> APIRouter:
         try:
             await ingest.execute(event)
         except EventPublishError as exc:
+            metrics.event_received("queue_unavailable")
             annotate(outcome="queue_unavailable", error=repr(exc))
             # 503 + Retry-After: "not your fault, try again later" -> provider retries.
             raise HTTPException(
@@ -76,6 +90,7 @@ def build_router(settings: ApiSettings, ingest: IngestWebhook) -> APIRouter:
                 headers={"Retry-After": RETRY_AFTER_SECONDS},
             ) from None
 
+        metrics.event_received("accepted")
         annotate(outcome="accepted")
         return AcceptedResponse(event_id=event.event_id)
 
@@ -116,13 +131,21 @@ async def request_context(
         return response
 
 
-def create_app(settings: ApiSettings | None = None, queue: EventQueue | None = None) -> FastAPI:
+def create_app(
+    settings: ApiSettings | None = None,
+    queue: EventQueue | None = None,
+    registry: CollectorRegistry | None = None,
+) -> FastAPI:
     """Build the API.
 
     With no `queue`, a KafkaQueue is created and started/stopped with the app.
     Tests pass their own queue (e.g. an in-memory fake) and no Kafka is needed.
+    Metrics go to `registry` (default: the process-wide one that /metrics serves);
+    tests pass a fresh CollectorRegistry so app instances don't share counters.
     """
     settings = settings or ApiSettings()
+    registry = registry if registry is not None else REGISTRY
+    metrics = metrics_for(registry)
 
     kafka_queue: KafkaQueue | None = None
     if queue is None:
@@ -141,7 +164,7 @@ def create_app(settings: ApiSettings | None = None, queue: EventQueue | None = N
 
     app = FastAPI(title="Payment Events API", version="0.2.0", lifespan=lifespan)
     app.middleware("http")(request_context)
-    app.include_router(build_router(settings, IngestWebhook(queue)))
+    app.include_router(build_router(settings, IngestWebhook(queue), metrics, registry))
     return app
 
 

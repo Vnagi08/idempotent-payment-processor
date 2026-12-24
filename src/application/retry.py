@@ -25,6 +25,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from application.errors import RetriesExhaustedError, TransientError
+from application.observability import Metrics, NullMetrics
 
 logger = logging.getLogger("payment_events.retry")
 
@@ -69,19 +70,24 @@ class Retrier:
         policy: RetryPolicy,
         sleep: Sleep = asyncio.sleep,
         random: Random = _random.random,  # jitter, not security: S311 doesn't apply
+        metrics: Metrics | None = None,
     ) -> None:
         self._policy = policy
         self._sleep = sleep
         self._random = random
+        self._metrics: Metrics = metrics or NullMetrics()
 
     @property
     def policy(self) -> RetryPolicy:
         return self._policy
 
-    async def run[T](self, operation: Callable[[int], Awaitable[T]], *, what: str) -> T:
+    async def run[T](
+        self, operation: Callable[[int], Awaitable[T]], *, what: str, kind: str = "process"
+    ) -> T:
         """Call `operation(attempt)` until it succeeds, retrying TransientError only.
 
-        `what` names the work in log lines (e.g. "event_id=evt_1").
+        `what` names the work in log lines (e.g. "event_id=evt_1"); `kind` labels the
+        retries_total metric ("process", "dead_letter").
         Raises RetriesExhaustedError once `max_attempts` attempts have failed.
         """
         max_attempts = self._policy.max_attempts
@@ -96,6 +102,7 @@ class Retrier:
                     )
                     raise RetriesExhaustedError(attempt, exc) from exc
                 delay = self._policy.delay(attempt, self._random())
+                self._metrics.retried(kind)
                 logger.warning(
                     "transient failure %s attempt=%d/%d, retrying in %.2fs: %r",
                     what,

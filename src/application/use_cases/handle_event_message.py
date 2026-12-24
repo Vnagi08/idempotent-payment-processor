@@ -27,7 +27,7 @@ from datetime import UTC, datetime
 from enum import StrEnum
 
 from application.errors import PermanentError
-from application.observability import annotate
+from application.observability import Metrics, NullMetrics, annotate
 from application.ports import (
     DeadLetter,
     DeadLetterQueue,
@@ -76,7 +76,9 @@ class HandleEventMessage:
         lease_poll_seconds: float,
         sleep: Sleep = asyncio.sleep,
         clock: Clock = _utc_now,
+        metrics: Metrics | None = None,
     ) -> None:
+        self._metrics: Metrics = metrics or NullMetrics()
         self._decode = decode
         self._process = process
         self._dead_letters = dead_letters
@@ -88,10 +90,17 @@ class HandleEventMessage:
 
     async def __call__(self, payload: bytes, source: MessageSource) -> MessageOutcome:
         started = time.perf_counter()
+        outcome_label = "failed"  # unless we reach a final outcome below
         try:
-            return await self._handle(payload, source)
+            outcome = await self._handle(payload, source)
+            outcome_label = outcome.value
+            if outcome is MessageOutcome.PROCESSED:
+                self._metrics.event_processed()
+            return outcome
         finally:
-            annotate(duration_ms=round((time.perf_counter() - started) * 1000, 2))
+            elapsed = time.perf_counter() - started
+            annotate(duration_ms=round(elapsed * 1000, 2))
+            self._metrics.observe_processing(elapsed, outcome_label)
 
     async def _handle(self, payload: bytes, source: MessageSource) -> MessageOutcome:
         try:
@@ -159,8 +168,11 @@ class HandleEventMessage:
         # DeadLetterPublishError is transient: retried. If it never succeeds,
         # RetriesExhaustedError propagates and the offset is NOT committed.
         await self._retrier.run(
-            publish, what=f"dead-letter {source.topic}/{source.partition}@{source.offset}"
+            publish,
+            what=f"dead-letter {source.topic}/{source.partition}@{source.offset}",
+            kind="dead_letter",
         )
+        self._metrics.dead_lettered(letter.error_type)
         # Carried by the outcome line the worker writes for this message.
         annotate(
             error_type=letter.error_type, error_message=letter.error_message, attempts=attempts

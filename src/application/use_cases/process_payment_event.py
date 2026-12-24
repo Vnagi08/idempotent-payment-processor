@@ -24,7 +24,7 @@ from collections.abc import Awaitable, Callable
 from enum import StrEnum
 
 from application.errors import BusinessRuleViolationError, TransientError
-from application.observability import annotate
+from application.observability import DuplicateLayer, Metrics, NullMetrics, annotate
 from application.ports import (
     DuplicateEventError,
     IdempotencyStore,
@@ -55,10 +55,12 @@ class ProcessPaymentEvent:
         store: IdempotencyStore,
         uow_factory: UnitOfWorkFactory,
         apply: ApplyEvent = apply_payment_event,
+        metrics: Metrics | None = None,
     ) -> None:
         self._store = store
         self._uow_factory = uow_factory
         self._apply = apply
+        self._metrics: Metrics = metrics or NullMetrics()
 
     async def execute(self, event: PaymentEvent) -> ProcessingOutcome:
         # 1) Fast path. Only the atomic acquire is trustworthy under concurrency.
@@ -66,9 +68,10 @@ class ProcessPaymentEvent:
         if lease is None:
             status = await self._store.get_status(event.event_id)
             if status == "done":
-                annotate(duplicate_layer="redis")
+                self._skipped("redis")
                 return ProcessingOutcome.DUPLICATE
             if status == "dead":
+                self._skipped("redis")  # a repeat of an event already dead-lettered
                 return ProcessingOutcome.DEAD
             # 'processing' (someone else's lease) — or None if that lease expired in
             # the instant between our two calls; either way, try again later.
@@ -88,6 +91,10 @@ class ProcessPaymentEvent:
             raise
         return outcome
 
+    def _skipped(self, layer: DuplicateLayer) -> None:
+        annotate(duplicate_layer=layer)
+        self._metrics.duplicate_skipped(layer)
+
     async def _release(self, lease: Lease) -> None:
         try:
             released = await self._store.release(lease)
@@ -104,7 +111,7 @@ class ProcessPaymentEvent:
                 await uow.processed_events.add(event)
             except DuplicateEventError:
                 await uow.rollback()
-                annotate(duplicate_layer="db")
+                self._skipped("db")
                 logger.debug("duplicate detected by database (processed_events)")
                 return ProcessingOutcome.DUPLICATE
 

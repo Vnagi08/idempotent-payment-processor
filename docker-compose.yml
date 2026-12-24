@@ -116,6 +116,23 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully  # schema is at head before consuming
+    # Metrics on :9100 inside the network only (no host port, so --scale works);
+    # Prometheus finds every replica through Docker DNS.
+    expose:
+      - "9100"
+
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=2d
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "${PROMETHEUS_PORT:-9090}:9090"
+    depends_on:
+      - api
+      - worker
 
 volumes:
   pgdata:

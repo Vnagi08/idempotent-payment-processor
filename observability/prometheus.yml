@@ -1,0 +1,19 @@
+# Prometheus scrape config for the compose stack (docker compose up -> http://localhost:9090).
+global:
+  scrape_interval: 5s      # short, so the simulation sees fresh numbers quickly
+  evaluation_interval: 5s
+
+scrape_configs:
+  # The API: one container, GET /metrics on its HTTP port.
+  - job_name: api
+    static_configs:
+      - targets: ["api:8000"]
+
+  # The workers: Docker's DNS returns one A record per replica of the "worker"
+  # service, so `docker compose up --scale worker=3` is discovered automatically.
+  - job_name: worker
+    dns_sd_configs:
+      - names: ["worker"]
+        type: A
+        port: 9100
+        refresh_interval: 5s
