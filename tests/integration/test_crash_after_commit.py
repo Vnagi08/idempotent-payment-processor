@@ -1,9 +1,9 @@
-"""Crash AFTER the DB commit but BEFORE mark_done â€” the gap Redis alone can't close.
+"""Crash AFTER the DB commit but BEFORE mark_done — the gap Redis alone can't close.
 
-Real PostgreSQL + real Redis (lease TTL 1 s), real worker handler and consume loop
+Real PostgreSQL + real Redis (lease TTL 3 s), real worker handler and consume loop
 (a fake Kafka consumer supplies the record and records offset commits).
 
-    delivery 1:  try_acquire OK -> DB commit (order created) -> ðŸ'¥ crash before mark_done
+    delivery 1:  try_acquire OK -> DB commit (order created) -> CRASH before mark_done
                  -> exception escapes the consume loop -> offset NOT committed
     redelivery:  lease still held -> IN_PROGRESS -> wait (no commit)
                  lease expires    -> try_acquire OK -> DB: UNIQUE(event_id) violated
@@ -34,7 +34,9 @@ from interfaces.worker.consumer import PaymentEventMessageHandler, consume_forev
 pytestmark = pytest.mark.integration
 
 RowCount = Callable[[str], Awaitable[int]]
-LEASE_TTL_SECONDS = 1
+# Long enough that a slow first delivery (cold containers) doesn't outlive the lease
+# before we can observe it orphaned; short enough to keep the test quick.
+LEASE_TTL_SECONDS = 3
 TOPIC = "payment-events"
 
 EVENT = PaymentEvent(
@@ -95,7 +97,7 @@ async def test_crash_after_db_commit_before_mark_done_still_yields_one_order(
     waited = time.monotonic() - started
 
     # It had to wait for the orphaned lease to expire before it could check the DB.
-    assert waited >= 0.5
+    assert waited >= 1.0
     # The DB's UNIQUE(event_id) recognised the duplicate: no second order.
     assert await row_count("orders") == 1
     assert await row_count("processed_events") == 1

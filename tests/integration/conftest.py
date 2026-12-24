@@ -40,7 +40,7 @@ def postgres_url() -> Iterator[str]:
 
     with PostgresContainer("postgres:16-alpine", driver="asyncpg") as pg:
         url = pg.get_connection_url()
-        # Build the schema with the REAL migrations â€” this also tests them.
+        # Build the schema with the REAL migrations — this also tests them.
         config = Config(str(ROOT / "alembic.ini"))
         config.set_main_option("script_location", str(ROOT / "migrations"))
         config.attributes["database_url"] = url
