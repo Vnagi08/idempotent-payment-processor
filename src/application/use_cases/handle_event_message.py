@@ -3,6 +3,9 @@
     decode ──── PermanentError ─────────────────────────────► dead-letter ──► return
       │
       ▼
+    count this delivery ── > max_deliveries ── CrashLoop ──► dead-letter ──► mark dead ──► return
+      │                    (earlier deliveries crashed the worker: a poison pill)
+      ▼
     ProcessPaymentEvent, retried with backoff on TransientError
       │  PROCESSED / DUPLICATE / DEAD ─────────────────────────────────────► return
       │  IN_PROGRESS ── wait, ask again (another worker's lease; not an attempt)
@@ -15,6 +18,11 @@
 Order on the dead-letter path: DLQ publish -> mark dead -> (caller) offset commit.
 "Dead" may only be claimed once the DLQ durably has the message; if the publish
 fails we raise, nothing is marked, and a redelivery dead-letters it again.
+
+Crash-loop guard: the delivery count lives in Redis (the worker's memory dies with
+the crash). A final outcome resets it; RetriesExhaustedError takes the delivery back
+(an outage is not the event's fault); an unclassified exception leaves it counted.
+If Redis is down the guard is skipped (degraded mode), never the message.
 """
 
 from __future__ import annotations
@@ -26,11 +34,12 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from enum import StrEnum
 
-from application.errors import PermanentError
+from application.errors import CrashLoopError, PermanentError, RetriesExhaustedError, error_type_of
 from application.observability import Metrics, NullMetrics, annotate
 from application.ports import (
     DeadLetter,
     DeadLetterQueue,
+    DeliveryCounter,
     IdempotencyStore,
     IdempotencyStoreError,
     MessageSource,
@@ -77,8 +86,12 @@ class HandleEventMessage:
         sleep: Sleep = asyncio.sleep,
         clock: Clock = _utc_now,
         metrics: Metrics | None = None,
+        deliveries: DeliveryCounter | None = None,
+        max_deliveries: int = 5,
     ) -> None:
         self._metrics: Metrics = metrics or NullMetrics()
+        self._deliveries = deliveries
+        self._max_deliveries = max_deliveries
         self._decode = decode
         self._process = process
         self._dead_letters = dead_letters
@@ -111,6 +124,55 @@ class HandleEventMessage:
             return MessageOutcome.DEAD_LETTERED
 
         annotate(event_id=event.event_id)
+        delivery = await self._count_delivery(event.event_id)
+        try:
+            if delivery is not None and delivery > self._max_deliveries:
+                crash_loop = CrashLoopError(delivery)
+                await self._dead_letter(payload, source, crash_loop, delivery - 1, event.event_id)
+                await self._mark_dead(event.event_id)
+                outcome = MessageOutcome.DEAD_LETTERED
+            else:
+                outcome = await self._process_event(event, payload, source)
+        except RetriesExhaustedError:
+            # A dependency stayed down: not the event's fault, don't count it.
+            await self._counter_call("forgive", event.event_id)
+            raise
+        # (Any other exception: the delivery stays counted. That is the guard.)
+        await self._counter_call("reset", event.event_id)
+        return outcome
+
+    async def _count_delivery(self, event_id: str) -> int | None:
+        if self._deliveries is None:
+            return None
+        try:
+            delivery = await self._deliveries.increment(event_id)
+        except IdempotencyStoreError as exc:
+            logger.warning(
+                "redis unavailable, crash-loop guard skipped for this delivery",
+                extra={"redis_operation": "count_delivery", "error": repr(exc), "degraded": True},
+            )
+            self._metrics.redis_unavailable("count_delivery")
+            return None
+        annotate(delivery=delivery)
+        return delivery
+
+    async def _counter_call(self, operation: str, event_id: str) -> None:
+        if self._deliveries is None:
+            return
+        try:
+            if operation == "reset":
+                await self._deliveries.reset(event_id)
+            else:
+                await self._deliveries.forgive(event_id)
+        except IdempotencyStoreError as exc:
+            # Harmless: the count's TTL clears it; at worst a later crash-loop verdict
+            # comes one delivery early.
+            logger.warning("could not %s delivery count: %r", operation, exc)
+            self._metrics.redis_unavailable(f"{operation}_deliveries")
+
+    async def _process_event(
+        self, event: PaymentEvent, payload: bytes, source: MessageSource
+    ) -> MessageOutcome:
         attempts = 0
 
         async def attempt(number: int) -> ProcessingOutcome:
@@ -155,7 +217,7 @@ class HandleEventMessage:
         letter = DeadLetter(
             payload=payload,
             source=source,
-            error_type=type(error).__name__,
+            error_type=error_type_of(error),
             error_message=str(error),
             attempts=attempts,
             failed_at=self._clock(),

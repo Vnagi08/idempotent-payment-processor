@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
+import time
 from collections.abc import Awaitable, Callable
 
 from aiokafka import AIOKafkaConsumer, TopicPartition
@@ -17,7 +19,8 @@ from application.use_cases.process_payment_event import ProcessPaymentEvent
 from infrastructure.config import KafkaSettings, WorkerSettings
 from infrastructure.db.session import create_engine, create_session_factory
 from infrastructure.db.unit_of_work import SqlAlchemyUnitOfWork
-from infrastructure.idempotency.redis_store import RedisIdempotencyStore
+from infrastructure.idempotency.redis_delivery_counter import RedisDeliveryCounter
+from infrastructure.idempotency.redis_store import RedisIdempotencyStore, connect_redis
 from infrastructure.messaging.codec import decode_event
 from infrastructure.messaging.kafka_dead_letter import KafkaDeadLetterQueue
 
@@ -105,7 +108,11 @@ async def run_worker(
     settings: WorkerSettings, stop: asyncio.Event, metrics: Metrics | None = None
 ) -> None:
     metrics = metrics or NullMetrics()
-    store = RedisIdempotencyStore.from_settings(settings.redis, settings.idempotency)
+    redis = connect_redis(settings.redis)
+    store = RedisIdempotencyStore(
+        redis, settings.idempotency.lease_ttl_seconds, settings.idempotency.done_ttl_seconds
+    )
+    deliveries = RedisDeliveryCounter(redis, settings.idempotency.delivery_count_ttl_seconds)
     engine = create_engine(settings.database)
     session_factory = create_session_factory(engine)
     dead_letters = KafkaDeadLetterQueue(settings.kafka)
@@ -122,6 +129,8 @@ async def run_worker(
             retrier=Retrier(settings.retry.policy(), metrics=metrics),
             lease_poll_seconds=settings.idempotency.lease_poll_seconds,
             metrics=metrics,
+            deliveries=deliveries,
+            max_deliveries=settings.max_deliveries,
         )
     )
     consumer = build_consumer(settings.kafka)
@@ -130,7 +139,7 @@ async def run_worker(
     policy = settings.retry.policy()
     logger.info(
         "worker started topic=%s dlq=%s group=%s bootstrap=%s lease_ttl=%ss "
-        "retry=%d attempts, backoff %.1fs..%.1fs (full jitter)",
+        "retry=%d attempts, backoff %.1fs..%.1fs (full jitter) max_deliveries=%d",
         settings.kafka.topic,
         settings.kafka.dlq_topic,
         settings.kafka.consumer_group,
@@ -139,6 +148,7 @@ async def run_worker(
         policy.max_attempts,
         policy.base_delay,
         policy.max_delay,
+        settings.max_deliveries,
     )
     consume_task = asyncio.create_task(consume_forever(consumer, handler))
     stop_task = asyncio.create_task(stop.wait())
@@ -158,6 +168,53 @@ async def run_worker(
         # Leaves the group cleanly so partitions are reassigned without waiting for a timeout.
         await consumer.stop()
         await dead_letters.stop()
-        await store.close()
+        await redis.aclose()
         await engine.dispose()
         logger.info("worker stopped")
+
+
+# A run that lasted this long was healthy: the next crash starts the backoff afresh.
+_HEALTHY_RUN_SECONDS = 60.0
+
+
+async def run_supervised(
+    settings: WorkerSettings,
+    stop: asyncio.Event,
+    metrics: Metrics | None = None,
+    *,
+    restart_base_delay: float = 0.5,
+    restart_max_delay: float = 30.0,
+) -> None:
+    """Run the worker; when it crashes, restart it in process (with backoff).
+
+    A crash = an exception escaped run_worker: the current message was NOT committed,
+    so the restarted consumer rejoins the group and gets it again. That redelivery
+    is what the crash-loop guard counts. Docker's `restart: unless-stopped` is still
+    there for deaths no Python code survives (OOM kill, segfault).
+
+    Exits when `stop` is set. Not caught: BaseException (cancellation, Ctrl+C).
+    """
+    metrics = metrics or NullMetrics()
+    crashes_in_a_row = 0
+    while not stop.is_set():
+        started = time.monotonic()
+        try:
+            await run_worker(settings, stop, metrics)
+            return  # stopped on request
+        except Exception as exc:
+            metrics.worker_crashed()
+            if time.monotonic() - started > _HEALTHY_RUN_SECONDS:
+                crashes_in_a_row = 0
+            crashes_in_a_row += 1
+            delay = min(restart_max_delay, restart_base_delay * 2 ** (crashes_in_a_row - 1))
+            logger.error(
+                "worker crashed, restarting",
+                extra={
+                    "error": repr(exc),
+                    "crashes_in_a_row": crashes_in_a_row,
+                    "restart_in_s": delay,
+                },
+            )
+        # Sleep, but wake up at once on shutdown.
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(stop.wait(), timeout=delay)

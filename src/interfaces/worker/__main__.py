@@ -11,7 +11,7 @@ from prometheus_client import start_http_server
 from infrastructure.config import WorkerSettings
 from infrastructure.logging_config import configure_logging
 from infrastructure.metrics import metrics_for
-from interfaces.worker.consumer import run_worker
+from interfaces.worker.consumer import run_supervised
 
 
 async def main() -> None:
@@ -28,7 +28,7 @@ async def main() -> None:
         with contextlib.suppress(NotImplementedError):
             loop.add_signal_handler(sig, stop.set)
 
-    await run_worker(settings, stop, metrics)
+    await run_supervised(settings, stop, metrics)
 
 
 if __name__ == "__main__":

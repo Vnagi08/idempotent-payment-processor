@@ -281,3 +281,32 @@ class FakeUnitOfWork:
         self.staged_event_ids = []
         self.staged_orders = copy.deepcopy(self.db.orders)
         self.staged_refunds = dict(self.db.refunds)
+
+
+class InMemoryDeliveryCounter:
+    """DeliveryCounter in a dict. `fail_next(error, times)` makes calls raise."""
+
+    def __init__(self) -> None:
+        self.counts: dict[str, int] = {}
+        self._failures: list[Exception] = []
+
+    def fail_next(self, error: Exception, times: int = 1) -> None:
+        self._failures.extend([error] * times)
+
+    def _maybe_fail(self) -> None:
+        if self._failures:
+            raise self._failures.pop(0)
+
+    async def increment(self, event_id: str) -> int:
+        self._maybe_fail()
+        self.counts[event_id] = self.counts.get(event_id, 0) + 1
+        return self.counts[event_id]
+
+    async def forgive(self, event_id: str) -> None:
+        self._maybe_fail()
+        if self.counts.get(event_id, 0) > 0:
+            self.counts[event_id] -= 1
+
+    async def reset(self, event_id: str) -> None:
+        self._maybe_fail()
+        self.counts.pop(event_id, None)

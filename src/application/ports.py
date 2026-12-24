@@ -81,6 +81,27 @@ class IdempotencyStore(Protocol):
         ...
 
 
+class DeliveryCounter(Protocol):
+    """Counts how often each event has been delivered to a worker (crash-loop guard).
+
+    An event that crashes the worker is never committed, so Kafka redelivers it
+    forever. Counting deliveries (outside the worker's memory, which dies with it)
+    lets us notice and park it. Failures raise IdempotencyStoreError.
+    """
+
+    async def increment(self, event_id: str) -> int:
+        """Count one more delivery of `event_id`; return the new total (first = 1)."""
+        ...
+
+    async def forgive(self, event_id: str) -> None:
+        """Take back one delivery: it failed for a reason that is not the event's fault."""
+        ...
+
+    async def reset(self, event_id: str) -> None:
+        """Forget the count: the event reached a final outcome."""
+        ...
+
+
 # ----------------------------------------------------------------- dead letters
 
 

@@ -17,6 +17,8 @@ looks like.
 
 from __future__ import annotations
 
+from typing import ClassVar
+
 
 class ProcessingError(Exception):
     """Base class for classified failures while handling an event."""
@@ -29,9 +31,34 @@ class TransientError(ProcessingError):
 class PermanentError(ProcessingError):
     """The event can never be processed successfully; do not retry it."""
 
+    # Recorded in the DLQ's error_type header. None = the class name.
+    error_type: ClassVar[str | None] = None
+
 
 class BusinessRuleViolationError(PermanentError):
     """The event breaks a domain rule (e.g. a second payment for an already paid order)."""
+
+
+class CrashLoopError(PermanentError):
+    """The event crashed the worker on every one of its last N deliveries.
+
+    A poison pill: whatever it triggers is not classified (a bug), so it is never
+    committed and would be redelivered forever, blocking its partition. Parking it in
+    the DLQ lets the partition move on; the DLQ keeps it for a fix and a replay.
+    """
+
+    error_type = "CrashLoop"
+
+    def __init__(self, deliveries: int) -> None:
+        super().__init__(
+            f"delivered {deliveries} times; the previous {deliveries - 1} deliveries "
+            "ended without an outcome (worker crashed). Parked as a poison pill."
+        )
+        self.deliveries = deliveries
+
+
+def error_type_of(error: PermanentError) -> str:
+    return error.error_type or type(error).__name__
 
 
 class RetriesExhaustedError(ProcessingError):

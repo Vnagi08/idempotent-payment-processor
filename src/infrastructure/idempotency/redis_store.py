@@ -33,6 +33,16 @@ return 0
 """
 
 
+def connect_redis(settings: RedisSettings) -> Redis:
+    """A client with timeouts, so a dead Redis fails fast (-> degraded mode)."""
+    return Redis.from_url(
+        settings.url,
+        decode_responses=True,
+        socket_timeout=settings.socket_timeout_seconds,
+        socket_connect_timeout=settings.socket_timeout_seconds,
+    )
+
+
 class RedisIdempotencyStore:
     def __init__(self, client: Redis, lease_ttl_seconds: int, done_ttl_seconds: int) -> None:
         self._redis = client
@@ -44,13 +54,9 @@ class RedisIdempotencyStore:
     def from_settings(
         cls, redis: RedisSettings, idempotency: IdempotencySettings
     ) -> RedisIdempotencyStore:
-        client = Redis.from_url(
-            redis.url,
-            decode_responses=True,
-            socket_timeout=redis.socket_timeout_seconds,
-            socket_connect_timeout=redis.socket_timeout_seconds,
+        return cls(
+            connect_redis(redis), idempotency.lease_ttl_seconds, idempotency.done_ttl_seconds
         )
-        return cls(client, idempotency.lease_ttl_seconds, idempotency.done_ttl_seconds)
 
     async def close(self) -> None:
         await self._redis.aclose()
