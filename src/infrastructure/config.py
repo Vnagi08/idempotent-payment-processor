@@ -7,6 +7,8 @@ from typing import Literal
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from application.retry import RetryPolicy
+
 
 class KafkaSettings(BaseSettings):
     """Kafka connection settings, from KAFKA_* env vars (shared by API and worker)."""
@@ -68,6 +70,36 @@ class IdempotencySettings(BaseSettings):
         return self
 
 
+# Retrying one message keeps it "in hand", so the total backoff must stay well below
+# Kafka's max.poll.interval (300 s), or the worker is evicted from its group.
+MAX_TOTAL_BACKOFF_SECONDS = 240
+
+
+class RetrySettings(BaseSettings):
+    """Backoff for transient failures, from RETRY_* env vars."""
+
+    model_config = SettingsConfigDict(env_prefix="RETRY_", env_file=".env", extra="ignore")
+
+    # Total attempts per message, including the first.
+    max_attempts: int = Field(default=8, ge=1, le=20)
+    base_delay_seconds: float = Field(default=0.5, gt=0)
+    max_delay_seconds: float = Field(default=15.0, gt=0)
+
+    @model_validator(mode="after")
+    def _bounded(self) -> RetrySettings:
+        if self.base_delay_seconds > self.max_delay_seconds:
+            raise ValueError("base_delay_seconds must not exceed max_delay_seconds")
+        worst = self.policy().worst_case_total_delay()
+        if worst > MAX_TOTAL_BACKOFF_SECONDS:
+            raise ValueError(
+                f"worst-case total backoff {worst:.0f}s exceeds {MAX_TOTAL_BACKOFF_SECONDS}s"
+            )
+        return self
+
+    def policy(self) -> RetryPolicy:
+        return RetryPolicy(self.max_attempts, self.base_delay_seconds, self.max_delay_seconds)
+
+
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR"]
 
 
@@ -92,3 +124,4 @@ class WorkerSettings(BaseSettings):
     redis: RedisSettings = Field(default_factory=RedisSettings)
     idempotency: IdempotencySettings = Field(default_factory=IdempotencySettings)
     database: DatabaseSettings = Field(default_factory=DatabaseSettings)
+    retry: RetrySettings = Field(default_factory=RetrySettings)
