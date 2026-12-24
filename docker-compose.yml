@@ -86,6 +86,8 @@ services:
     environment:
       # Inside the compose network the broker is reached via its internal listener.
       KAFKA_BOOTSTRAP_SERVERS: redpanda:9092
+      # GET /stats counts rows in Postgres.
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-payments}:${POSTGRES_PASSWORD:-payments}@postgres:5432/${POSTGRES_DB:-payments}
     ports:
       - "${API_PORT:-8000}:8000"
     depends_on:

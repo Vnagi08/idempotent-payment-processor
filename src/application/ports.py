@@ -207,3 +207,29 @@ class UnitOfWork(Protocol):
 
 
 UnitOfWorkFactory = Callable[[], UnitOfWork]
+
+
+# ----------------------------------------------------------------- stats
+
+
+class StatsUnavailableError(TransientError):
+    """A dependency needed for the stats (database, broker) cannot be reached."""
+
+
+@dataclass(frozen=True, slots=True)
+class TableCounts:
+    orders: int
+    refunds: int
+    processed_events: int
+
+
+class TableCounter(Protocol):
+    async def counts(self) -> TableCounts:
+        """Row counts, read together (one statement, one snapshot)."""
+        ...
+
+
+class DeadLetterCount(Protocol):
+    async def total(self) -> int:
+        """How many messages the dead-letter queue holds (0 if it doesn't exist yet)."""
+        ...

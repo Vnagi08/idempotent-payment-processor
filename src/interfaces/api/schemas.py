@@ -35,3 +35,10 @@ class PaymentWebhook(BaseModel):
 class AcceptedResponse(BaseModel):
     status: str = "accepted"
     event_id: str
+
+
+class StatsResponse(BaseModel):
+    orders: int
+    refunds: int
+    processed_events: int
+    dead_letters: int
