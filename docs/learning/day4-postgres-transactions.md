@@ -277,6 +277,12 @@ sequenceDiagram
 (`REJECTED` — a business rule broken, e.g. refund for an unknown order — rolls back, is **not**
 marked done, logs a warning, and commits the offset. Day 5 sends these to a DLQ.)
 
+> **Updated on Day 5.** `REJECTED` is gone: a broken business rule now raises
+> `BusinessRuleViolationError` (a `PermanentError`), the worker publishes the original message to
+> `payment-events-dlq`, marks it `dead` in Redis, and only then commits the offset. Database
+> errors are no longer fatal at once either: they are classified as transient and retried with
+> backoff. See [Day 5](day5-retries-dlq.md).
+
 ---
 
 ## 3. Design decisions (and rejected alternatives)

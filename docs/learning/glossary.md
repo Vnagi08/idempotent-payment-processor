@@ -34,6 +34,8 @@ Alphabetical. Each entry notes the day it was introduced.
 
 **Auto commit** — Consumer mode where offsets are committed periodically in the background, regardless of whether processing finished. We turn it off. *(Day 2)*
 
+**Backoff** — Waiting before retrying a failed operation, so a struggling dependency gets time to recover. Ours is exponential with full jitter. *(Day 5)*
+
 **Bootstrap servers** — The broker address(es) a Kafka client contacts first to discover the cluster (`localhost:19092` on the host, `redpanda:9092` inside compose). *(Day 2)*
 
 **Broker** — A Kafka server that stores partitions and serves producers and consumers. Redpanda runs one broker locally. *(Day 2)*
@@ -46,6 +48,8 @@ Alphabetical. Each entry notes the day it was introduced.
 
 **Committed offset** — The offset a consumer group has recorded as “next to read” for a partition; where consumption resumes after a restart or rebalance. *(Day 2)*
 
+**Compare-and-delete** — Deleting a key only if it still holds the value you expect, in one atomic step (a Redis Lua script). Our lease release uses it so a worker never deletes another worker’s lease. *(Day 5)*
+
 **Constant-time comparison** — Comparing secrets in time that doesn’t depend on where they first differ (`hmac.compare_digest`), preventing timing attacks. *(Day 1)*
 
 **Consumer** — A client that reads messages from topic partitions. Our worker is one. *(Day 2)*
@@ -53,6 +57,10 @@ Alphabetical. Each entry notes the day it was introduced.
 **Consumer group** — Consumers sharing a `group_id`; each partition is assigned to exactly one member, so the group splits the work and shares committed offsets. Ours is `payment-workers`. *(Day 2)*
 
 **Consumer lag** — Log-end offset minus committed offset for a partition: how many messages are waiting to be processed. Shown by `rpk group describe`. *(Day 2)*
+
+**Dead marker** — The Redis value `dead` under `idem:{event_id}`, written after the event was durably published to the DLQ; redeliveries are skipped as `already dead-lettered`. *(Day 5)*
+
+**Dead-letter queue (DLQ)** — A separate topic (`payment-events-dlq`) for messages that can never be processed. Holds the original bytes plus error headers, so they can be inspected and replayed instead of blocking the main topic. *(Day 5)*
 
 **Dependency rule** — In Clean Architecture, source-code imports may only point inward; inner layers never import outer ones. *(Day 1)*
 
@@ -70,7 +78,13 @@ Alphabetical. Each entry notes the day it was introduced.
 
 **Exactly-once effect** — The goal of this project: even if a message is *delivered* several times, its *effect* (an order paid, a refund recorded) happens once. Achieved by at-least-once delivery + idempotent processing. *(Day 2)*
 
+**Exponential backoff** — Retry delays that double each time up to a cap (`min(cap, base·2ⁿ⁻¹)`: 0.5, 1, 2, 4 … 15 s), backing off harder the longer a dependency stays down. *(Day 5)*
+
 **Flush** — SQLAlchemy sending pending changes (INSERT/UPDATE) to the database *inside* the open transaction, without committing. We flush the `processed_events` insert immediately so a duplicate fails early. *(Day 4)*
+
+**Full jitter** — Choosing each retry delay uniformly at random in `[0, ceiling)`, so workers that failed together retry at different moments. *(Day 5)*
+
+**Head-of-line blocking** — One message that can’t be processed holding up everything behind it, because a partition is consumed and committed in order. Avoided by dead-lettering poison messages. *(Day 5)*
 
 **Healthcheck** — A command Docker runs periodically to decide whether a container is ready (e.g. `pg_isready`, `redis-cli ping`). *(Day 1)*
 
@@ -86,9 +100,13 @@ Alphabetical. Each entry notes the day it was introduced.
 
 **IntegrityError** — SQLAlchemy exception for a violated constraint (unique, check, foreign key). We map it to `DuplicateEventError` only when the constraint is `uq_processed_events_event_id`. *(Day 4)*
 
+**Jitter** — Deliberate randomness added to retry delays to break up synchronised retries. *(Day 5)*
+
 **Kafka** — A distributed, durable, append-only log used as a message queue. We use the Kafka API via Redpanda. *(Day 1)*
 
 **Lease** — A lock that expires on its own. A worker holds `idem:{event_id} = processing` while applying the event; if it crashes, the lease runs out and another worker can take over. *(Day 3)*
+
+**Lease token** — A random value stored in the lease (`processing:<token>`) that identifies one acquisition; proves ownership when releasing. *(Day 5)*
 
 **Lease TTL** — How long a lease lasts (30 s by default). Longer than the slowest normal processing, shorter than Kafka’s poll interval. *(Day 3)*
 
@@ -96,7 +114,11 @@ Alphabetical. Each entry notes the day it was introduced.
 
 **Lost update** — Two transactions read the same row, both modify it, and the second write overwrites the first (e.g. two refunds on one order). Prevented with `SELECT … FOR UPDATE`. *(Day 4)*
 
+**Lua script (Redis)** — A small script Redis runs atomically, with no other command in between; used for compare-and-delete. *(Day 5)*
+
 **Manual commit** — The consumer explicitly commits an offset (`consumer.commit(...)`) only after a message has been handled. *(Day 2)*
+
+**Message headers (Kafka)** — Key/value metadata attached to a message alongside its value. Our dead letters carry `error_type`, `error_message`, `attempts`, original topic/partition/offset and `failed_at` in headers. *(Day 5)*
 
 **Message key** — Optional bytes attached to a Kafka message; messages with the same key always go to the same partition. Ours is `event_id`. *(Day 2)*
 
@@ -114,7 +136,9 @@ Alphabetical. Each entry notes the day it was introduced.
 
 **Partition** — An ordered, append-only slice of a topic. Ordering is guaranteed only within a partition; partitions are the unit of parallelism. *(Day 2)*
 
-**Poison message** — A message that can never be processed successfully (e.g. invalid JSON); retrying it forever would block its partition. *(Day 2)*
+**Permanent error** — A failure that will repeat identically however often you retry (malformed payload, unknown type, broken business rule). Not retried; dead-lettered. Our base class: `PermanentError`. *(Day 5)*
+
+**Poison message** — A message that can never be processed successfully (e.g. invalid JSON); retrying it forever would block its partition. Since Day 5 it is moved to the dead-letter queue and its offset committed. *(Day 2)*
 
 **Port** — An interface the application layer defines for something it needs from outside (e.g. `EventQueue`); implemented by adapters. *(Day 2)*
 
@@ -144,6 +168,8 @@ Alphabetical. Each entry notes the day it was introduced.
 
 **Restart policy** — Docker setting (`restart: unless-stopped`) that restarts a container when its process exits; our worker then resumes from the committed offset. *(Day 2)*
 
+**Retry storm** — Many clients retrying at once against a dependency that just recovered, overloading it again. Prevented by backoff with jitter and capped attempts. *(Day 5)*
+
 **Retry-After** — HTTP response header telling the client how many seconds to wait before retrying. *(Day 2)*
 
 **Rollback** — Ending a transaction by discarding all its changes, as if it never ran. Our unit of work rolls back on a duplicate, on a business-rule rejection, and on any exit without commit. *(Day 4)*
@@ -158,9 +184,13 @@ Alphabetical. Each entry notes the day it was introduced.
 
 **Source of truth** — The one system whose answer wins when others disagree. For “was this event processed?” it is Postgres’s `UNIQUE(event_id)`; Redis is only a fast cache of that answer. *(Day 4)*
 
+**SQLSTATE** — Postgres’s five-character error code; the first two characters are the class (`08` connection exception, `53` insufficient resources, `23` integrity violation). We use it to decide what is transient. *(Day 5)*
+
 **Strict mode (Pydantic)** — Validation that refuses type coercion, e.g. `"1999"` or `19.99` is not accepted for an `int`. *(Day 1)*
 
 **testcontainers** — Library that starts real services (Postgres, Redis…) in throwaway Docker containers for tests and removes them afterwards. *(Day 4)*
+
+**Thundering herd** — Many waiting processes woken at the same moment, all hitting the same resource together; with retries, the result of backoff *without* jitter. *(Day 5)*
 
 **Timezone-aware datetime** — A datetime that carries a UTC offset (`2026-12-19T10:00:00Z`); unambiguous, unlike a naive datetime. *(Day 1)*
 
@@ -169,6 +199,8 @@ Alphabetical. Each entry notes the day it was introduced.
 **Topic** — A named stream of messages in Kafka (ours: `payment-events`), split into partitions. *(Day 2)*
 
 **Transaction** — A group of database statements applied as one unit: `BEGIN` … `COMMIT` (all take effect) or `ROLLBACK` (none do). *(Day 4)*
+
+**Transient error** — A temporary failure of something outside the event (connection lost, timeout, server restarting) that may succeed if tried again later. Retried with backoff. Our base class: `TransientError`. *(Day 5)*
 
 **TTL (time to live)** — How long a Redis key exists before it is deleted automatically (`EX` seconds; check with `TTL key`). *(Day 3)*
 
