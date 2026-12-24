@@ -7,13 +7,14 @@ EventQueue). The application depends only on these abstractions.
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from types import TracebackType
 from typing import Literal, Protocol, Self
 
 from application.errors import TransientError
 from domain.entities import Order, PaymentEvent, Refund
 
-IdempotencyStatus = Literal["processing", "done"]
+IdempotencyStatus = Literal["processing", "done", "dead"]
 
 
 class EventPublishError(TransientError):
@@ -35,14 +36,34 @@ class IdempotencyStoreError(TransientError):
     """The idempotency store could not be reached or answered unexpectedly."""
 
 
-class IdempotencyStore(Protocol):
-    """Tracks which events are being processed or are already done, by event_id."""
+@dataclass(frozen=True)
+class Lease:
+    """Proof that this worker holds the processing lease for `event_id`.
 
-    async def try_acquire(self, event_id: str) -> bool:
+    `token` is unique per acquisition, so a worker can later delete the lease only
+    if it is still its own (not one another worker took after ours expired).
+    """
+
+    event_id: str
+    token: str
+
+
+class IdempotencyStore(Protocol):
+    """Tracks which events are being processed, done, or dead-lettered, by event_id."""
+
+    async def try_acquire(self, event_id: str) -> Lease | None:
         """Atomically claim `event_id` for processing (a time-limited lease).
 
-        Returns True for exactly one caller while no lease or done-marker exists;
-        False if the event is already being processed or is done.
+        Returns a Lease for exactly one caller while no lease or marker exists;
+        None if the event is being processed elsewhere, done, or dead.
+        """
+        ...
+
+    async def release(self, lease: Lease) -> bool:
+        """Give the lease up early, so a retry need not wait for its TTL.
+
+        Deletes the key only if it still holds this lease's token (compare-and-delete).
+        Returns False if the lease had already expired or now belongs to someone else.
         """
         ...
 
@@ -50,8 +71,12 @@ class IdempotencyStore(Protocol):
         """Record that `event_id` has been fully processed (replaces the lease)."""
         ...
 
+    async def mark_dead(self, event_id: str) -> None:
+        """Record that `event_id` was dead-lettered, so redeliveries skip it."""
+        ...
+
     async def get_status(self, event_id: str) -> IdempotencyStatus | None:
-        """'processing' (lease held), 'done', or None (never seen / lease expired)."""
+        """'processing' (lease held), 'done', 'dead', or None (never seen / expired)."""
         ...
 
 

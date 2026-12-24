@@ -16,7 +16,7 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from application.ports import IdempotencyStatus, UnitOfWork
+from application.ports import IdempotencyStatus, Lease, UnitOfWork
 from application.use_cases.process_payment_event import ProcessingOutcome, ProcessPaymentEvent
 from domain.entities import EventType, PaymentEvent
 from domain.money import Money
@@ -43,14 +43,14 @@ class NaiveGetThenSetStore:
     def __init__(self) -> None:
         self._data: dict[str, IdempotencyStatus] = {}
 
-    async def try_acquire(self, event_id: str) -> bool:
+    async def try_acquire(self, event_id: str) -> Lease | None:
         await round_trip()  # GET idem:{id}
         if event_id in self._data:
-            return False
+            return None
         # <-- gap: every other task can GET here and also see "absent"
         await round_trip()  # SET idem:{id} processing
         self._data[event_id] = "processing"
-        return True
+        return Lease(event_id, "naive")
 
     async def mark_done(self, event_id: str) -> None:
         await round_trip()
@@ -64,13 +64,13 @@ class NaiveGetThenSetStore:
 class AtomicSetNxStore(NaiveGetThenSetStore):
     """RIGHT: SET NX — one command; Redis checks and writes with no gap."""
 
-    async def try_acquire(self, event_id: str) -> bool:
+    async def try_acquire(self, event_id: str) -> Lease | None:
         await round_trip()  # SET idem:{id} processing NX EX ...
         # Server side, single-threaded: no other command runs between these lines.
         if event_id in self._data:
-            return False
+            return None
         self._data[event_id] = "processing"
-        return True
+        return Lease(event_id, "atomic")
 
 
 @dataclass

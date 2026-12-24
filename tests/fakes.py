@@ -11,7 +11,7 @@ from typing import Self
 from aiokafka import TopicPartition
 from aiokafka.errors import CommitFailedError
 
-from application.ports import DuplicateEventError, EventPublishError, IdempotencyStatus
+from application.ports import DuplicateEventError, EventPublishError, IdempotencyStatus, Lease
 from domain.entities import Order, PaymentEvent, Refund
 
 # ----------------------------------------------------------------- kafka consumer
@@ -71,31 +71,72 @@ class InMemoryIdempotencyStore:
 
     try_acquire has no `await` between its check and its write, so under asyncio
     (one thread) it is atomic — the same guarantee Redis gives a single SET NX.
+    Tests may set `status[id] = "processing"` directly: that is *another* worker's
+    lease (no token of ours), which release() must therefore leave alone.
     """
 
     def __init__(self, journal: list[str] | None = None) -> None:
         self.status: dict[str, IdempotencyStatus] = {}
+        self.tokens: dict[str, str] = {}
         self.mark_done_calls: list[str] = []
+        self.mark_dead_calls: list[str] = []
         self.journal = journal if journal is not None else []
+        self._failures: dict[str, list[Exception]] = {}
+        self._issued = 0
 
-    async def try_acquire(self, event_id: str) -> bool:
+    def fail_next(self, method: str, error: Exception, times: int = 1) -> None:
+        """Make the next `times` calls of `method` raise `error` (e.g. Redis down)."""
+        self._failures.setdefault(method, []).extend([error] * times)
+
+    def _maybe_fail(self, method: str) -> None:
+        pending = self._failures.get(method)
+        if pending:
+            raise pending.pop(0)
+
+    async def try_acquire(self, event_id: str) -> Lease | None:
         self.journal.append("try_acquire")
+        self._maybe_fail("try_acquire")
         if event_id in self.status:
-            return False
+            return None
+        self._issued += 1
+        token = f"tok{self._issued}"
         self.status[event_id] = "processing"
-        return True
+        self.tokens[event_id] = token
+        return Lease(event_id, token)
+
+    async def release(self, lease: Lease) -> bool:
+        self.journal.append("release")
+        self._maybe_fail("release")
+        if self.status.get(lease.event_id) == "processing" and (
+            self.tokens.get(lease.event_id) == lease.token
+        ):
+            del self.status[lease.event_id]
+            del self.tokens[lease.event_id]
+            return True
+        return False
 
     async def mark_done(self, event_id: str) -> None:
         self.journal.append("mark_done")
+        self._maybe_fail("mark_done")
         self.mark_done_calls.append(event_id)
         self.status[event_id] = "done"
+        self.tokens.pop(event_id, None)
+
+    async def mark_dead(self, event_id: str) -> None:
+        self.journal.append("mark_dead")
+        self._maybe_fail("mark_dead")
+        self.mark_dead_calls.append(event_id)
+        self.status[event_id] = "dead"
+        self.tokens.pop(event_id, None)
 
     async def get_status(self, event_id: str) -> IdempotencyStatus | None:
+        self._maybe_fail("get_status")
         return self.status.get(event_id)
 
     def expire(self, event_id: str) -> None:
         """Simulate the key's TTL running out."""
         self.status.pop(event_id, None)
+        self.tokens.pop(event_id, None)
 
 
 # ----------------------------------------------------------------- database
@@ -118,6 +159,9 @@ class FakeDatabase:
         self.rollbacks = 0
         self.journal = journal if journal is not None else []
         self.fail_on_order_add: Exception | None = None
+        # Each commit() pops one of these and raises it instead of committing
+        # (the database "dies" at commit time; nothing becomes visible).
+        self.fail_next_commits: list[Exception] = []
 
     def uow(self) -> FakeUnitOfWork:
         return FakeUnitOfWork(self)
@@ -187,6 +231,9 @@ class FakeUnitOfWork:
         await self.rollback()  # no-op after commit, like the real one
 
     async def commit(self) -> None:
+        if self.db.fail_next_commits:
+            self.db.journal.append("db_commit_failed")
+            raise self.db.fail_next_commits.pop(0)
         self.db.journal.append("db_commit")
         self.db.commits += 1
         self.db.orders = self.staged_orders

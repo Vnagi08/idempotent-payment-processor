@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from application.ports import UnitOfWork
+from application.ports import Lease, UnitOfWork
 from application.use_cases.process_payment_event import ProcessingOutcome, ProcessPaymentEvent
 from domain.entities import EventType, PaymentEvent
 from domain.money import Money
@@ -108,8 +108,8 @@ async def test_lease_expiring_between_acquire_and_status_check_is_in_progress(
 ) -> None:
     # try_acquire lost, but by the time we ask why, the key is gone (TTL ran out).
     class ExpiringStore(InMemoryIdempotencyStore):
-        async def try_acquire(self, event_id: str) -> bool:
-            return False
+        async def try_acquire(self, event_id: str) -> Lease | None:
+            return None
 
     outcome = await _use_case(ExpiringStore(), CountingApply()).execute(event)
 

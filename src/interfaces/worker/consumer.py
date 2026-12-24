@@ -9,6 +9,7 @@ from collections.abc import Awaitable, Callable
 from aiokafka import AIOKafkaConsumer, TopicPartition
 from aiokafka.errors import CommitFailedError
 
+from application.errors import PermanentError
 from application.use_cases.process_payment_event import ProcessingOutcome, ProcessPaymentEvent
 from infrastructure.config import KafkaSettings, WorkerSettings
 from infrastructure.db.session import create_engine, create_session_factory
@@ -26,7 +27,7 @@ Sleep = Callable[[float], Awaitable[None]]
 class PaymentEventMessageHandler:
     """Decode a message and run ProcessPaymentEvent until the outcome is final.
 
-    PROCESSED / DUPLICATE / REJECTED -> return (the offset may be committed).
+    PROCESSED / DUPLICATE / DEAD -> return (the offset may be committed).
     IN_PROGRESS           -> another worker holds the lease. Committing now could
                              lose the event if that worker has crashed, so wait and
                              try again: either it finishes (-> DUPLICATE) or its
@@ -56,7 +57,18 @@ class PaymentEventMessageHandler:
 
         waited = False
         while True:
-            outcome = await self._process.execute(event)
+            try:
+                outcome = await self._process.execute(event)
+            except PermanentError as exc:
+                # Retrying won't help and nothing was written. (Dead-lettered next.)
+                logger.warning(
+                    "event rejected event_id=%s partition=%s offset=%s: %s",
+                    event.event_id,
+                    partition,
+                    offset,
+                    exc,
+                )
+                return
             if outcome is ProcessingOutcome.PROCESSED:
                 logger.info(
                     "event processed event_id=%s partition=%s offset=%s",
@@ -73,11 +85,9 @@ class PaymentEventMessageHandler:
                     offset,
                 )
                 return
-            if outcome is ProcessingOutcome.REJECTED:
-                # Deterministic business-rule failure: retrying won't help. Nothing was
-                # written. (A dead-letter queue will keep these in a later phase.)
-                logger.warning(
-                    "event rejected event_id=%s partition=%s offset=%s",
+            if outcome is ProcessingOutcome.DEAD:
+                logger.info(
+                    "already dead-lettered, skipped event_id=%s partition=%s offset=%s",
                     event.event_id,
                     partition,
                     offset,

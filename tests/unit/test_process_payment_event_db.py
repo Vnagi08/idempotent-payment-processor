@@ -6,6 +6,8 @@ from datetime import UTC, datetime
 
 import pytest
 
+from application.errors import BusinessRuleViolationError, PermanentError
+from application.ports import IdempotencyStoreError, PersistenceUnavailableError, UnitOfWork
 from application.use_cases.process_payment_event import ProcessingOutcome, ProcessPaymentEvent
 from domain.entities import EventType, OrderStatus, PaymentEvent
 from domain.money import Money
@@ -146,7 +148,7 @@ async def test_after_rolled_back_failure_the_event_can_be_processed(
     assert len(db.orders) == 1
 
 
-# ------------------------------------------------------------------ rejected
+# ------------------------------------------------------------------ business rules
 
 
 @pytest.mark.parametrize(
@@ -157,7 +159,7 @@ async def test_after_rolled_back_failure_the_event_can_be_processed(
         pytest.param([_event()], _event("evt_pay_again"), id="second-payment-same-order"),
     ],
 )
-async def test_business_rule_violation_is_rejected_and_nothing_is_written(
+async def test_business_rule_violation_is_permanent_and_nothing_is_written(
     db: FakeDatabase, setup: list[PaymentEvent], event: PaymentEvent
 ) -> None:
     for prior in setup:
@@ -166,9 +168,107 @@ async def test_business_rule_violation_is_rejected_and_nothing_is_written(
     before_processed = list(db.processed_event_ids)
     store = InMemoryIdempotencyStore()
 
-    outcome = await ProcessPaymentEvent(store, db.uow).execute(event)
+    with pytest.raises(BusinessRuleViolationError) as info:
+        await ProcessPaymentEvent(store, db.uow).execute(event)
 
-    assert outcome is ProcessingOutcome.REJECTED
+    assert isinstance(info.value, PermanentError)  # -> dead-letter, never retry
     assert {ref: (o.status, o.refunded) for ref, o in db.orders.items()} == before_orders
     assert db.processed_event_ids == before_processed
     assert store.mark_done_calls == []
+    # The lease is kept: the caller dead-letters the event, THEN marks it dead.
+    assert store.status[event.event_id] == "processing"
+    assert store.journal[-1] != "release"
+
+
+# ------------------------------------------------------------------ transient failures
+
+
+async def test_transient_db_failure_releases_the_lease_and_writes_nothing(
+    use_case: ProcessPaymentEvent,
+    db: FakeDatabase,
+    store: InMemoryIdempotencyStore,
+    journal: list[str],
+) -> None:
+    db.fail_next_commits = [PersistenceUnavailableError("postgres gone (simulated)")]
+
+    with pytest.raises(PersistenceUnavailableError):
+        await use_case.execute(_event())
+
+    assert journal == ["try_acquire", "db_commit_failed", "db_rollback", "release"]
+    assert db.orders == {}
+    assert db.processed_event_ids == []
+    assert "evt_pay_1" not in store.status  # released: a retry needn't wait the TTL
+
+
+async def test_retry_right_after_transient_failure_processes_the_event(
+    use_case: ProcessPaymentEvent, db: FakeDatabase, store: InMemoryIdempotencyStore
+) -> None:
+    db.fail_next_commits = [PersistenceUnavailableError("postgres gone (simulated)")]
+    with pytest.raises(PersistenceUnavailableError):
+        await use_case.execute(_event())
+
+    outcome = await use_case.execute(_event())  # no expire() needed
+
+    assert outcome is ProcessingOutcome.PROCESSED
+    assert len(db.orders) == 1
+    assert store.status["evt_pay_1"] == "done"
+
+
+async def test_mark_done_failing_after_commit_releases_lease_then_db_detects_duplicate(
+    use_case: ProcessPaymentEvent, db: FakeDatabase, store: InMemoryIdempotencyStore
+) -> None:
+    store.fail_next("mark_done", IdempotencyStoreError("redis timeout (simulated)"))
+
+    with pytest.raises(IdempotencyStoreError):
+        await use_case.execute(_event())
+    assert len(db.orders) == 1  # the effect DID commit
+    assert "evt_pay_1" not in store.status  # lease released
+
+    outcome = await use_case.execute(_event())
+
+    assert outcome is ProcessingOutcome.DUPLICATE  # UNIQUE(event_id) caught it
+    assert len(db.orders) == 1
+    assert store.status["evt_pay_1"] == "done"
+
+
+async def test_release_never_deletes_another_workers_lease(
+    db: FakeDatabase, store: InMemoryIdempotencyStore
+) -> None:
+    async def apply_while_our_lease_is_lost(uow: UnitOfWork, event: PaymentEvent) -> None:
+        store.expire(event.event_id)  # our lease's TTL ran out mid-transaction...
+        await store.try_acquire(event.event_id)  # ...and another worker took the key
+        raise PersistenceUnavailableError("timeout (simulated)")
+
+    with pytest.raises(PersistenceUnavailableError):
+        await ProcessPaymentEvent(store, db.uow, apply_while_our_lease_is_lost).execute(_event())
+
+    # Compare-and-delete saw a different token and left the other worker's lease alone.
+    assert store.status["evt_pay_1"] == "processing"
+    assert store.tokens["evt_pay_1"] == "tok2"
+
+
+async def test_redis_down_during_release_still_raises_the_original_error(
+    use_case: ProcessPaymentEvent, db: FakeDatabase, store: InMemoryIdempotencyStore
+) -> None:
+    db.fail_next_commits = [PersistenceUnavailableError("postgres gone (simulated)")]
+    store.fail_next("release", IdempotencyStoreError("redis gone too (simulated)"))
+
+    with pytest.raises(PersistenceUnavailableError):  # not the release error
+        await use_case.execute(_event())
+
+    assert store.status["evt_pay_1"] == "processing"  # left to expire by TTL
+
+
+# ------------------------------------------------------------------ dead marker
+
+
+async def test_dead_lettered_event_is_skipped(
+    use_case: ProcessPaymentEvent, db: FakeDatabase, store: InMemoryIdempotencyStore
+) -> None:
+    store.status["evt_pay_1"] = "dead"
+
+    outcome = await use_case.execute(_event())
+
+    assert outcome is ProcessingOutcome.DEAD
+    assert db.orders == {}
+    assert db.commits == 0
