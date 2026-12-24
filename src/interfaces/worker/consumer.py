@@ -9,100 +9,42 @@ from collections.abc import Awaitable, Callable
 from aiokafka import AIOKafkaConsumer, TopicPartition
 from aiokafka.errors import CommitFailedError
 
-from application.errors import PermanentError
-from application.use_cases.process_payment_event import ProcessingOutcome, ProcessPaymentEvent
+from application.ports import MessageSource
+from application.retry import Retrier
+from application.use_cases.handle_event_message import HandleEventMessage, MessageOutcome
+from application.use_cases.process_payment_event import ProcessPaymentEvent
 from infrastructure.config import KafkaSettings, WorkerSettings
 from infrastructure.db.session import create_engine, create_session_factory
 from infrastructure.db.unit_of_work import SqlAlchemyUnitOfWork
 from infrastructure.idempotency.redis_store import RedisIdempotencyStore
-from infrastructure.messaging.codec import EventDecodeError, decode_event
+from infrastructure.messaging.codec import decode_event
+from infrastructure.messaging.kafka_dead_letter import KafkaDeadLetterQueue
 
 logger = logging.getLogger("payment_events.worker")
 
-# (value, partition, offset) -> handled. Returning means "safe to commit".
-MessageHandler = Callable[[bytes, int, int], Awaitable[None]]
-Sleep = Callable[[float], Awaitable[None]]
+# (value, source) -> handled. Returning means "safe to commit"; raising means "don't".
+MessageHandler = Callable[[bytes, MessageSource], Awaitable[None]]
 
 
 class PaymentEventMessageHandler:
-    """Decode a message and run ProcessPaymentEvent until the outcome is final.
+    """Adapts HandleEventMessage to the consume loop and logs each final outcome.
 
-    PROCESSED / DUPLICATE / DEAD -> return (the offset may be committed).
-    IN_PROGRESS           -> another worker holds the lease. Committing now could
-                             lose the event if that worker has crashed, so wait and
-                             try again: either it finishes (-> DUPLICATE) or its
-                             lease expires and we acquire it (-> PROCESSED).
+    Retries, dead-lettering and the IN_PROGRESS wait all happen inside
+    HandleEventMessage; any exception it raises propagates (no commit).
     """
 
-    def __init__(
-        self,
-        process: ProcessPaymentEvent,
-        lease_poll_seconds: float,
-        sleep: Sleep = asyncio.sleep,
-    ) -> None:
-        self._process = process
-        self._poll = lease_poll_seconds
-        self._sleep = sleep
+    def __init__(self, handle: HandleEventMessage) -> None:
+        self._handle = handle
 
-    async def __call__(self, value: bytes, partition: int, offset: int) -> None:
-        try:
-            event = decode_event(value)
-        except EventDecodeError:
-            # Poison message: retrying can never succeed. For now, log and move on
-            # (a dead-letter queue comes in a later phase).
-            logger.exception(
-                "skipping undecodable message partition=%s offset=%s", partition, offset
-            )
-            return
-
-        waited = False
-        while True:
-            try:
-                outcome = await self._process.execute(event)
-            except PermanentError as exc:
-                # Retrying won't help and nothing was written. (Dead-lettered next.)
-                logger.warning(
-                    "event rejected event_id=%s partition=%s offset=%s: %s",
-                    event.event_id,
-                    partition,
-                    offset,
-                    exc,
-                )
-                return
-            if outcome is ProcessingOutcome.PROCESSED:
-                logger.info(
-                    "event processed event_id=%s partition=%s offset=%s",
-                    event.event_id,
-                    partition,
-                    offset,
-                )
-                return
-            if outcome is ProcessingOutcome.DUPLICATE:
-                logger.info(
-                    "duplicate skipped event_id=%s partition=%s offset=%s",
-                    event.event_id,
-                    partition,
-                    offset,
-                )
-                return
-            if outcome is ProcessingOutcome.DEAD:
-                logger.info(
-                    "already dead-lettered, skipped event_id=%s partition=%s offset=%s",
-                    event.event_id,
-                    partition,
-                    offset,
-                )
-                return
-            # IN_PROGRESS: log once at INFO, then quietly poll.
-            logger.log(
-                logging.DEBUG if waited else logging.INFO,
-                "lease held elsewhere, waiting event_id=%s partition=%s offset=%s",
-                event.event_id,
-                partition,
-                offset,
-            )
-            waited = True
-            await self._sleep(self._poll)
+    async def __call__(self, value: bytes, source: MessageSource) -> None:
+        outcome = await self._handle(value, source)
+        message = {
+            MessageOutcome.PROCESSED: "event processed",
+            MessageOutcome.DUPLICATE: "duplicate skipped",
+            MessageOutcome.ALREADY_DEAD: "already dead-lettered, skipped",
+            MessageOutcome.DEAD_LETTERED: "moved to dead-letter queue",
+        }[outcome]
+        logger.info("%s partition=%s offset=%s", message, source.partition, source.offset)
 
 
 def build_consumer(settings: KafkaSettings) -> AIOKafkaConsumer:
@@ -121,10 +63,12 @@ def build_consumer(settings: KafkaSettings) -> AIOKafkaConsumer:
 async def consume_forever(consumer: AIOKafkaConsumer, handle: MessageHandler) -> None:
     """Handle each message, then commit its offset. Runs until cancelled."""
     async for record in consumer:
-        await handle(record.value, record.partition, record.offset)
-        # Commit AFTER handling. The committed offset is the NEXT offset to read,
-        # hence +1. A crash before this line means the message is redelivered
-        # (at-least-once), never lost.
+        await handle(record.value, MessageSource(record.topic, record.partition, record.offset))
+        # Commit AFTER handling (processed, or durably dead-lettered). The committed
+        # offset is the NEXT offset to read, hence +1. If handling raised, we never
+        # get here — and we must not carry on to later messages either: committing a
+        # later offset would implicitly commit this one too. So the exception ends
+        # the loop, the worker restarts, and the message is redelivered.
         try:
             await consumer.commit(
                 {TopicPartition(record.topic, record.partition): record.offset + 1}
@@ -146,35 +90,55 @@ async def run_worker(settings: WorkerSettings, stop: asyncio.Event) -> None:
     store = RedisIdempotencyStore.from_settings(settings.redis, settings.idempotency)
     engine = create_engine(settings.database)
     session_factory = create_session_factory(engine)
+    dead_letters = KafkaDeadLetterQueue(settings.kafka)
 
     def uow_factory() -> SqlAlchemyUnitOfWork:
         return SqlAlchemyUnitOfWork(session_factory)
 
     handler = PaymentEventMessageHandler(
-        ProcessPaymentEvent(store, uow_factory), settings.idempotency.lease_poll_seconds
+        HandleEventMessage(
+            decode=decode_event,
+            process=ProcessPaymentEvent(store, uow_factory),
+            dead_letters=dead_letters,
+            store=store,
+            retrier=Retrier(settings.retry.policy()),
+            lease_poll_seconds=settings.idempotency.lease_poll_seconds,
+        )
     )
     consumer = build_consumer(settings.kafka)
+    await dead_letters.start()
     await consumer.start()
+    policy = settings.retry.policy()
     logger.info(
-        "worker started topic=%s group=%s bootstrap=%s lease_ttl=%ss done_ttl=%ss",
+        "worker started topic=%s dlq=%s group=%s bootstrap=%s lease_ttl=%ss "
+        "retry=%d attempts, backoff %.1fs..%.1fs (full jitter)",
         settings.kafka.topic,
+        settings.kafka.dlq_topic,
         settings.kafka.consumer_group,
         settings.kafka.bootstrap_servers,
         settings.idempotency.lease_ttl_seconds,
-        settings.idempotency.done_ttl_seconds,
+        policy.max_attempts,
+        policy.base_delay,
+        policy.max_delay,
     )
     consume_task = asyncio.create_task(consume_forever(consumer, handler))
     stop_task = asyncio.create_task(stop.wait())
     try:
         done, _ = await asyncio.wait({consume_task, stop_task}, return_when=asyncio.FIRST_COMPLETED)
-        if consume_task in done:
-            consume_task.result()  # re-raise a crash in the consume loop
+        if consume_task in done and (error := consume_task.exception()) is not None:
+            logger.critical(
+                "worker stopping without committing the current message "
+                "(it will be redelivered after restart): %r",
+                error,
+            )
+            raise error
     finally:
         for task in (consume_task, stop_task):
             task.cancel()
         await asyncio.gather(consume_task, stop_task, return_exceptions=True)
         # Leaves the group cleanly so partitions are reassigned without waiting for a timeout.
         await consumer.stop()
+        await dead_letters.stop()
         await store.close()
         await engine.dispose()
         logger.info("worker stopped")

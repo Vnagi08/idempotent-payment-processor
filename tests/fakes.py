@@ -11,7 +11,13 @@ from typing import Self
 from aiokafka import TopicPartition
 from aiokafka.errors import CommitFailedError
 
-from application.ports import DuplicateEventError, EventPublishError, IdempotencyStatus, Lease
+from application.ports import (
+    DeadLetter,
+    DuplicateEventError,
+    EventPublishError,
+    IdempotencyStatus,
+    Lease,
+)
 from domain.entities import Order, PaymentEvent, Refund
 
 # ----------------------------------------------------------------- kafka consumer
@@ -64,6 +70,25 @@ class InMemoryEventQueue:
 
     def make_unavailable(self) -> None:
         self.fail_with = EventPublishError("broker down (simulated)")
+
+
+class InMemoryDeadLetterQueue:
+    """Fake DeadLetterQueue: records letters; can fail the next N publishes."""
+
+    def __init__(self, journal: list[str] | None = None) -> None:
+        self.letters: list[DeadLetter] = []
+        self.failures: list[Exception] = []
+        self.journal = journal if journal is not None else []
+
+    def fail_next(self, error: Exception, times: int = 1) -> None:
+        self.failures.extend([error] * times)
+
+    async def publish(self, letter: DeadLetter) -> None:
+        if self.failures:
+            self.journal.append("dlq_publish_failed")
+            raise self.failures.pop(0)
+        self.journal.append("dlq_publish")
+        self.letters.append(letter)
 
 
 class InMemoryIdempotencyStore:

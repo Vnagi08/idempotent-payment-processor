@@ -21,14 +21,16 @@ import pytest
 from aiokafka import TopicPartition
 from redis.asyncio import Redis
 
+from application.retry import Retrier, RetryPolicy
+from application.use_cases.handle_event_message import HandleEventMessage
 from application.use_cases.process_payment_event import ProcessPaymentEvent
 from domain.entities import EventType, PaymentEvent
 from domain.money import Money
-from fakes import FakeConsumer, FakeRecord
+from fakes import FakeConsumer, FakeRecord, InMemoryDeadLetterQueue
 from infrastructure.db.session import SessionFactory
 from infrastructure.db.unit_of_work import SqlAlchemyUnitOfWork
 from infrastructure.idempotency.redis_store import RedisIdempotencyStore
-from infrastructure.messaging.codec import encode_event
+from infrastructure.messaging.codec import decode_event, encode_event
 from interfaces.worker.consumer import PaymentEventMessageHandler, consume_forever
 
 pytestmark = pytest.mark.integration
@@ -78,7 +80,17 @@ async def test_crash_after_db_commit_before_mark_done_still_yields_one_order(
 ) -> None:
     store = CrashBeforeMarkDone(redis_client, LEASE_TTL_SECONDS, done_ttl_seconds=3600)
     use_case = ProcessPaymentEvent(store, lambda: SqlAlchemyUnitOfWork(session_factory))
-    handler = PaymentEventMessageHandler(use_case, lease_poll_seconds=0.2)
+    handler = PaymentEventMessageHandler(
+        HandleEventMessage(
+            decode=decode_event,
+            process=use_case,
+            dead_letters=InMemoryDeadLetterQueue(),
+            store=store,
+            # The simulated crash is unclassified: never retried, escapes uncommitted.
+            retrier=Retrier(RetryPolicy(3, 0.1, 0.5)),
+            lease_poll_seconds=0.2,
+        )
+    )
 
     # ---- delivery 1: effect committed, then the worker dies -----------------------
     first_delivery = FakeConsumer([RECORD])

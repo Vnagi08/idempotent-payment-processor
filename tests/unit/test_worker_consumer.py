@@ -1,46 +1,79 @@
+"""The consume loop: which offsets get committed, and when."""
+
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 
 import pytest
 from aiokafka import TopicPartition
 
+from application.errors import RetriesExhaustedError
+from application.ports import DeadLetterPublishError, MessageSource, PersistenceUnavailableError
+from application.retry import Retrier, RetryPolicy
+from application.use_cases.handle_event_message import HandleEventMessage
 from application.use_cases.process_payment_event import ProcessPaymentEvent
 from domain.entities import EventType, PaymentEvent
 from domain.money import Money
-from fakes import FakeConsumer, FakeDatabase, FakeRecord, InMemoryIdempotencyStore
-from infrastructure.messaging.codec import encode_event
+from fakes import (
+    FakeConsumer,
+    FakeDatabase,
+    FakeRecord,
+    InMemoryDeadLetterQueue,
+    InMemoryIdempotencyStore,
+)
+from infrastructure.messaging.codec import decode_event, encode_event
 from interfaces.worker.consumer import PaymentEventMessageHandler, consume_forever
 
 TOPIC = "payment-events"
+TP = TopicPartition(TOPIC, 0)
 
 
-def _event(event_id: str = "evt_1") -> PaymentEvent:
+def _event(event_id: str) -> PaymentEvent:
     return PaymentEvent(
         event_id=event_id,
         type=EventType.PAYMENT_SUCCEEDED,
         amount=Money(100, "USD"),
-        order_ref="ord_1",
+        order_ref=f"ord_{event_id}",
         created_at=datetime(2026, 12, 22, tzinfo=UTC),
     )
 
 
-def _record(offset: int, partition: int = 0, value: bytes | None = None) -> FakeRecord:
+def _record(offset: int, value: bytes | None = None) -> FakeRecord:
     data = value if value is not None else encode_event(_event(f"evt_{offset}"))
-    return FakeRecord(TOPIC, partition, offset, data)
+    return FakeRecord(TOPIC, 0, offset, data)
 
 
 class RecordingHandler:
     def __init__(self) -> None:
-        self.calls: list[tuple[int, int]] = []
+        self.calls: list[MessageSource] = []
 
-    async def __call__(self, value: bytes, partition: int, offset: int) -> None:
-        self.calls.append((partition, offset))
+    async def __call__(self, value: bytes, source: MessageSource) -> None:
+        self.calls.append(source)
 
 
-# ------------------------------------------------------------ consume loop
+async def _no_sleep(seconds: float) -> None:
+    return None
+
+
+def _handler(
+    dlq: InMemoryDeadLetterQueue, db: FakeDatabase | None = None
+) -> PaymentEventMessageHandler:
+    store = InMemoryIdempotencyStore()
+    return PaymentEventMessageHandler(
+        HandleEventMessage(
+            decode=decode_event,
+            process=ProcessPaymentEvent(store, (db or FakeDatabase()).uow),
+            dead_letters=dlq,
+            store=store,
+            retrier=Retrier(RetryPolicy(3, 0.1, 0.4), sleep=_no_sleep),
+            lease_poll_seconds=0.1,
+            sleep=_no_sleep,
+        )
+    )
+
+
+# ------------------------------------------------------------ consume loop basics
 
 
 async def test_commits_offset_plus_one_after_each_message() -> None:
@@ -49,9 +82,8 @@ async def test_commits_offset_plus_one_after_each_message() -> None:
 
     await consume_forever(consumer, handler)  # type: ignore[arg-type]
 
-    tp = TopicPartition(TOPIC, 0)
-    assert handler.calls == [(0, 0), (0, 1)]
-    assert consumer.committed == [{tp: 1}, {tp: 2}]
+    assert handler.calls == [MessageSource(TOPIC, 0, 0), MessageSource(TOPIC, 0, 1)]
+    assert consumer.committed == [{TP: 1}, {TP: 2}]
 
 
 async def test_rejected_commit_after_rebalance_does_not_crash_the_loop(
@@ -62,83 +94,51 @@ async def test_rejected_commit_after_rebalance_does_not_crash_the_loop(
     await consume_forever(consumer, RecordingHandler())  # type: ignore[arg-type]
 
     # First commit rejected (message 0 will be redelivered); loop carried on.
-    assert consumer.committed == [{TopicPartition(TOPIC, 0): 2}]
+    assert consumer.committed == [{TP: 2}]
     assert "commit rejected after group rebalance" in caplog.text
 
 
-# ------------------------------------------------------------ message handler
+# ------------------------------------------------------------ dead-letter + commit
 
 
-def _handler(
-    store: InMemoryIdempotencyStore,
-    on_sleep: Callable[[], None] | None = None,
-) -> tuple[PaymentEventMessageHandler, list[float]]:
-    sleeps: list[float] = []
-
-    async def fake_sleep(seconds: float) -> None:
-        sleeps.append(seconds)
-        if on_sleep is not None:
-            on_sleep()
-
-    sleep: Callable[[float], Awaitable[None]] = fake_sleep
-    use_case = ProcessPaymentEvent(store, FakeDatabase().uow)
-    return PaymentEventMessageHandler(use_case, 0.5, sleep), sleeps
-
-
-async def test_first_delivery_is_processed_and_marked_done() -> None:
-    store = InMemoryIdempotencyStore()
-    handler, sleeps = _handler(store)
-
-    await handler(encode_event(_event()), 0, 0)
-
-    assert store.status == {"evt_1": "done"}
-    assert sleeps == []
-
-
-async def test_duplicate_returns_without_waiting(caplog: pytest.LogCaptureFixture) -> None:
+async def test_poison_message_is_dead_lettered_committed_and_the_next_one_processed(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     caplog.set_level(logging.INFO, logger="payment_events.worker")
-    store = InMemoryIdempotencyStore()
-    store.status["evt_1"] = "done"
-    handler, sleeps = _handler(store)
+    dlq, db = InMemoryDeadLetterQueue(), FakeDatabase()
+    consumer = FakeConsumer([_record(0, b"\x00 garbage"), _record(1)])
 
-    await handler(encode_event(_event()), 0, 1)
+    await consume_forever(consumer, _handler(dlq, db))  # type: ignore[arg-type]
 
-    assert sleeps == []
-    assert store.mark_done_calls == []
-    assert "duplicate skipped event_id=evt_1" in caplog.text
-
-
-async def test_poison_message_is_skipped() -> None:
-    store = InMemoryIdempotencyStore()
-    handler, _ = _handler(store)
-
-    await handler(b"not json", 0, 0)
-
-    assert store.status == {}
+    assert [letter.source.offset for letter in dlq.letters] == [0]
+    assert consumer.committed == [{TP: 1}, {TP: 2}]  # poison committed AFTER the DLQ has it
+    assert list(db.orders) == ["ord_evt_1"]  # ...and the worker carried on
+    assert "moved to dead-letter queue partition=0 offset=0" in caplog.text
+    assert "event processed partition=0 offset=1" in caplog.text
 
 
-async def test_in_progress_waits_until_other_worker_finishes() -> None:
-    store = InMemoryIdempotencyStore()
-    store.status["evt_1"] = "processing"  # another worker holds the lease
+async def test_offset_not_committed_when_the_dlq_publish_fails() -> None:
+    dlq = InMemoryDeadLetterQueue()
+    dlq.fail_next(DeadLetterPublishError("broker down (simulated)"), times=10)
+    consumer = FakeConsumer([_record(0, b"poison"), _record(1)])
 
-    def other_worker_finishes() -> None:
-        store.status["evt_1"] = "done"
+    with pytest.raises(RetriesExhaustedError):
+        await consume_forever(consumer, _handler(dlq))  # type: ignore[arg-type]
 
-    handler, sleeps = _handler(store, on_sleep=other_worker_finishes)
-
-    await handler(encode_event(_event()), 0, 0)
-
-    assert sleeps == [0.5]  # waited once, then saw "done"
-    assert store.mark_done_calls == []  # we did NOT process it
+    # Nothing committed — not the poison message, and NOT the next one either
+    # (committing offset 2 would implicitly commit offset 0 as well).
+    assert consumer.committed == []
+    assert dlq.letters == []
 
 
-async def test_in_progress_takes_over_after_lease_expires() -> None:
-    store = InMemoryIdempotencyStore()
-    store.status["evt_1"] = "processing"  # holder crashed; lease will expire
+async def test_offset_not_committed_when_retries_are_exhausted() -> None:
+    db = FakeDatabase()
+    db.fail_next_commits = [PersistenceUnavailableError("postgres down (simulated)")] * 10
+    dlq = InMemoryDeadLetterQueue()
+    consumer = FakeConsumer([_record(0), _record(1)])
 
-    handler, sleeps = _handler(store, on_sleep=lambda: store.expire("evt_1"))
+    with pytest.raises(RetriesExhaustedError):
+        await consume_forever(consumer, _handler(dlq, db))  # type: ignore[arg-type]
 
-    await handler(encode_event(_event()), 0, 0)
-
-    assert sleeps == [0.5]
-    assert store.mark_done_calls == ["evt_1"]  # we processed it after expiry
+    assert consumer.committed == []
+    assert dlq.letters == []  # an outage does not dead-letter healthy events
