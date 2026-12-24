@@ -219,6 +219,8 @@ event, and anything reading the DLQ should de-duplicate by `event_id` + original
 | Dead-lettered before | Redis `dead` | outcome `ALREADY_DEAD` | — | No | `dead` | Yes |
 | Someone else’s lease | `processing:<other token>` | outcome `IN_PROGRESS` | Wait (not an attempt) | No | untouched | After the final outcome |
 
+> **Changed on Day 6:** Redis down is no longer retried. It switches to *degraded mode*: the fast path is skipped and Postgres' `UNIQUE(event_id)` decides, still exactly once. See [day6 section 2.2](day6-observability-simulation.md#22-degraded-mode-when-redis-is-down).
+
 **Why exhausted transient errors are *not* dead-lettered:** an outage isn’t the event’s fault.
 Dead-lettering would empty the main topic into the DLQ during every outage, and then each of those
 healthy events would need a manual replay. Stopping without a commit leaves them in Kafka, where

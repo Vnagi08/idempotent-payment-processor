@@ -58,9 +58,21 @@ Alphabetical. Each entry notes the day it was introduced.
 
 **Consumer lag** — Log-end offset minus committed offset for a partition: how many messages are waiting to be processed. Shown by `rpk group describe`. *(Day 2)*
 
+**contextvars** — Python module for values that are local to the current asyncio task (or thread). Our `log_context()`/`annotate()` keep log fields in a `ContextVar`, so concurrent messages never see each other’s `event_id`. *(Day 6)*
+
+**Correlation ID** — A field shared by every log line about one unit of work, so they can be found together: `request_id` in the API, `event_id` + `partition`/`offset` in the worker. *(Day 6)*
+
+**Counter (metric)** — A metric that only goes up (and resets to 0 when the process restarts), e.g. `events_processed_total`. Read it with `rate()`/`increase()`, never raw. *(Day 6)*
+
+**Crash loop** — A process that crashes on the same input every time it restarts. In a Kafka consumer the uncommitted message is redelivered, so it crashes again, forever. Our crash-loop guard breaks it after `MAX_DELIVERIES`. *(Day 6)*
+
 **Dead marker** — The Redis value `dead` under `idem:{event_id}`, written after the event was durably published to the DLQ; redeliveries are skipped as `already dead-lettered`. *(Day 5)*
 
 **Dead-letter queue (DLQ)** — A separate topic (`payment-events-dlq`) for messages that can never be processed. Holds the original bytes plus error headers, so they can be inspected and replayed instead of blocking the main topic. *(Day 5)*
+
+**Degraded mode** — Keep working with reduced capability when a non-essential dependency fails. With Redis down we skip the fast path and let Postgres’ UNIQUE constraint decide, still exactly once, just more DB load. *(Day 6)*
+
+**Delivery counter** — Redis key `deliveries:{event_id}` (INCR + EXPIRE) counting deliveries that did not reach an outcome. More than `MAX_DELIVERIES` → DLQ with `error_type=CrashLoop`. *(Day 6)*
 
 **Dependency rule** — In Clean Architecture, source-code imports may only point inward; inner layers never import outer ones. *(Day 1)*
 
@@ -82,11 +94,19 @@ Alphabetical. Each entry notes the day it was introduced.
 
 **Flush** — SQLAlchemy sending pending changes (INSERT/UPDATE) to the database *inside* the open transaction, without committing. We flush the `processed_events` insert immediately so a duplicate fails early. *(Day 4)*
 
+**Four golden signals** — Latency, traffic, errors, saturation: the minimum to monitor for any service (Google SRE). For a consumer, lag is the key saturation signal. *(Day 6)*
+
 **Full jitter** — Choosing each retry delay uniformly at random in `[0, ceiling)`, so workers that failed together retry at different moments. *(Day 5)*
+
+**Gauge** — A metric that can go up and down (queue depth, open connections). We have none on purpose: lag comes from Kafka offsets. *(Day 6)*
 
 **Head-of-line blocking** — One message that can’t be processed holding up everything behind it, because a partition is consumed and committed in order. Avoided by dead-lettering poison messages. *(Day 5)*
 
 **Healthcheck** — A command Docker runs periodically to decide whether a container is ready (e.g. `pg_isready`, `redis-cli ping`). *(Day 1)*
+
+**Histogram (metric)** — Counts observations into cumulative buckets (`le`) plus `_sum` and `_count`. Buckets add up across replicas, so `histogram_quantile` gives a fleet-wide percentile. Ours: `processing_seconds{outcome}`. *(Day 6)*
+
+**histogram_quantile** — PromQL function estimating a percentile from histogram buckets, interpolating linearly inside the bucket. So precision is limited by the bucket bounds. *(Day 6)*
 
 **HMAC** — Hash-based Message Authentication Code: a hash of a message combined with a shared secret, proving the message came from a secret-holder and wasn’t altered. *(Day 1)*
 
@@ -103,6 +123,8 @@ Alphabetical. Each entry notes the day it was introduced.
 **Jitter** — Deliberate randomness added to retry delays to break up synchronised retries. *(Day 5)*
 
 **Kafka** — A distributed, durable, append-only log used as a message queue. We use the Kafka API via Redpanda. *(Day 1)*
+
+**Label cardinality** — The number of distinct values of a metric label. Each combination is a separate time series, so ids (`event_id`) must never be labels. *(Day 6)*
 
 **Lease** — A lock that expires on its own. A worker holds `idem:{event_id} = processing` while applying the event; if it crashes, the lease runs out and another worker can take over. *(Day 3)*
 
@@ -136,15 +158,21 @@ Alphabetical. Each entry notes the day it was introduced.
 
 **Partition** — An ordered, append-only slice of a topic. Ordering is guaranteed only within a partition; partitions are the unit of parallelism. *(Day 2)*
 
+**Percentile (p50 / p95 / p99)** — The value below which that share of observations fall. p99 = the slowest 1%. It shows tail latency and saturation that the average hides. *(Day 6)*
+
 **Permanent error** — A failure that will repeat identically however often you retry (malformed payload, unknown type, broken business rule). Not retried; dead-lettered. Our base class: `PermanentError`. *(Day 5)*
 
 **Poison message** — A message that can never be processed successfully (e.g. invalid JSON); retrying it forever would block its partition. Since Day 5 it is moved to the dead-letter queue and its offset committed. *(Day 2)*
+
+**Poison pill** — A message that crashes the consumer every time it is processed (ours: an `order_ref` longer than the column). Unlike a poison message that fails cleanly, it takes the worker down with it. *(Day 6)*
 
 **Port** — An interface the application layer defines for something it needs from outside (e.g. `EventQueue`); implemented by adapters. *(Day 2)*
 
 **PostgreSQL** — Relational database; stores orders, refunds and `processed_events` and enforces `UNIQUE(event_id)` (from Day 4). *(Day 1)*
 
 **Producer** — A client that writes messages to a topic. Our API’s `KafkaQueue` wraps one. *(Day 2)*
+
+**Prometheus** — Time-series database that *pulls* (scrapes) metrics from `/metrics` endpoints every few seconds; queried with PromQL. Ours scrapes the API and every worker replica. *(Day 6)*
 
 **Protocol (typing)** — A Python type describing required methods (“structural typing”); any class with matching methods satisfies it, no inheritance needed. *(Day 2)*
 
@@ -176,9 +204,15 @@ Alphabetical. Each entry notes the day it was introduced.
 
 **ruff** — Fast Python linter and formatter (replaces flake8, isort, black, etc.). *(Day 1)*
 
+**Saturation** — How “full” a resource is: CPU, connections, or for a queue consumer, lag. The golden signal that warns before latency explodes. *(Day 6)*
+
+**Scrape** — One Prometheus pull of a target’s `/metrics` endpoint (every 5 s in our config). *(Day 6)*
+
 **SecretStr** — Pydantic type that hides its value in `repr`/logs (`**********`); read it with `.get_secret_value()`. *(Day 1)*
 
 **SELECT … FOR UPDATE** — A read that locks the selected rows until the transaction ends; other transactions that want to lock or change them wait. Used when loading an order. *(Day 4)*
+
+**Service discovery (DNS)** — Finding scrape targets by resolving a name: Docker’s DNS returns one A record per `worker` replica, so `--scale worker=3` is picked up automatically. *(Day 6)*
 
 **SET NX EX** — Redis command form `SET key value NX EX seconds`: write only if the key does Not eXist, with an EXpiry — an atomic “acquire with timeout”. *(Day 3)*
 
@@ -187,6 +221,12 @@ Alphabetical. Each entry notes the day it was introduced.
 **SQLSTATE** — Postgres’s five-character error code; the first two characters are the class (`08` connection exception, `53` insufficient resources, `23` integrity violation). We use it to decide what is transient. *(Day 5)*
 
 **Strict mode (Pydantic)** — Validation that refuses type coercion, e.g. `"1999"` or `19.99` is not accepted for an `int`. *(Day 1)*
+
+**Structured logging** — Logging data (one JSON object per line with named fields) instead of sentences, so logs can be filtered and aggregated by field. *(Day 6)*
+
+**Supervisor** — Code that restarts a crashed component. `run_supervised()` restarts the worker in-process with backoff and counts `worker_crashes_total`; Docker’s restart policy covers hard deaths. *(Day 6)*
+
+**Tail latency** — The slow end of the latency distribution (p99, p99.9). It compounds across calls and is what unlucky users feel. *(Day 6)*
 
 **testcontainers** — Library that starts real services (Postgres, Redis…) in throwaway Docker containers for tests and removes them afterwards. *(Day 4)*
 
