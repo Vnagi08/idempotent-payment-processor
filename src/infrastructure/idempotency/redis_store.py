@@ -28,7 +28,12 @@ class RedisIdempotencyStore:
     def from_settings(
         cls, redis: RedisSettings, idempotency: IdempotencySettings
     ) -> RedisIdempotencyStore:
-        client = Redis.from_url(redis.url, decode_responses=True)
+        client = Redis.from_url(
+            redis.url,
+            decode_responses=True,
+            socket_timeout=redis.socket_timeout_seconds,
+            socket_connect_timeout=redis.socket_timeout_seconds,
+        )
         return cls(client, idempotency.lease_ttl_seconds, idempotency.done_ttl_seconds)
 
     async def close(self) -> None:

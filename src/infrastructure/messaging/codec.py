@@ -11,13 +11,24 @@ import json
 from datetime import datetime
 from typing import Any
 
+from application.errors import PermanentError
 from domain.entities import EventType, PaymentEvent
 from domain.errors import DomainError
 from domain.money import Money
 
+_KNOWN_TYPES = {t.value for t in EventType}
 
-class EventDecodeError(Exception):
-    """Message bytes are not a valid PaymentEvent (a 'poison' message)."""
+
+class EventDecodeError(PermanentError):
+    """Message bytes are not a valid PaymentEvent (a 'poison' message).
+
+    Permanent: decoding the same bytes again gives the same error, so the worker
+    dead-letters the message instead of retrying it.
+    """
+
+
+class UnknownEventTypeError(EventDecodeError):
+    """A well-formed message whose `type` this worker does not handle."""
 
 
 def encode_event(event: PaymentEvent) -> bytes:
@@ -35,6 +46,15 @@ def encode_event(event: PaymentEvent) -> bytes:
 def decode_event(data: bytes) -> PaymentEvent:
     try:
         raw: Any = json.loads(data)
+    except ValueError as exc:  # json.JSONDecodeError, invalid UTF-8
+        raise EventDecodeError(f"cannot decode event: not JSON: {exc}") from exc
+    if not isinstance(raw, dict):
+        raise EventDecodeError(
+            f"cannot decode event: expected a JSON object, got {type(raw).__name__}"
+        )
+    if isinstance(raw.get("type"), str) and raw["type"] not in _KNOWN_TYPES:
+        raise UnknownEventTypeError(f"unknown event type {raw['type']!r}")
+    try:
         return PaymentEvent(
             event_id=str(raw["event_id"]),
             type=EventType(raw["type"]),
@@ -43,6 +63,6 @@ def decode_event(data: bytes) -> PaymentEvent:
             created_at=datetime.fromisoformat(raw["created_at"]),
         )
     except (ValueError, KeyError, TypeError, DomainError) as exc:
-        # ValueError covers json.JSONDecodeError, bad enum values and bad ISO dates;
-        # DomainError covers invalid Money.
-        raise EventDecodeError(f"cannot decode event: {exc}") from exc
+        # ValueError covers bad ISO dates; KeyError missing fields; DomainError invalid
+        # Money (e.g. negative amount, lower-case currency).
+        raise EventDecodeError(f"cannot decode event: {exc!r}") from exc

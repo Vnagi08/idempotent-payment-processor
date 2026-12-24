@@ -10,12 +10,13 @@ from collections.abc import Callable
 from types import TracebackType
 from typing import Literal, Protocol, Self
 
+from application.errors import TransientError
 from domain.entities import Order, PaymentEvent, Refund
 
 IdempotencyStatus = Literal["processing", "done"]
 
 
-class EventPublishError(Exception):
+class EventPublishError(TransientError):
     """The event could not be durably handed to the queue. Safe for the caller to retry."""
 
 
@@ -30,7 +31,7 @@ class EventQueue(Protocol):
         ...
 
 
-class IdempotencyStoreError(Exception):
+class IdempotencyStoreError(TransientError):
     """The idempotency store could not be reached or answered unexpectedly."""
 
 
@@ -59,6 +60,10 @@ class IdempotencyStore(Protocol):
 
 class DuplicateEventError(Exception):
     """processed_events already contains this event_id: its effect was committed before."""
+
+
+class PersistenceUnavailableError(TransientError):
+    """The database could not be reached or timed out; the transaction was rolled back."""
 
 
 class OrderRepository(Protocol):

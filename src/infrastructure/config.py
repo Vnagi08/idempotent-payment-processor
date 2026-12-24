@@ -29,6 +29,10 @@ class DatabaseSettings(BaseSettings):
     url: str = "postgresql+asyncpg://payments:payments@localhost:5432/payments"
     pool_size: int = Field(default=5, gt=0)
     echo_sql: bool = False
+    # Fail fast instead of hanging when Postgres is down or unresponsive: the error is
+    # then classified as transient and retried with backoff.
+    connect_timeout_seconds: float = Field(default=5.0, gt=0)
+    command_timeout_seconds: float = Field(default=10.0, gt=0)
 
 
 class RedisSettings(BaseSettings):
@@ -37,6 +41,8 @@ class RedisSettings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="REDIS_", env_file=".env", extra="ignore")
 
     url: str = "redis://localhost:6379/0"
+    # Same idea: a Redis call that hangs is reported as a (transient) failure.
+    socket_timeout_seconds: float = Field(default=2.0, gt=0)
 
 
 class IdempotencySettings(BaseSettings):

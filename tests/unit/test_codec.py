@@ -5,9 +5,15 @@ from datetime import UTC, datetime
 
 import pytest
 
+from application.errors import PermanentError
 from domain.entities import EventType, PaymentEvent
 from domain.money import Money
-from infrastructure.messaging.codec import EventDecodeError, decode_event, encode_event
+from infrastructure.messaging.codec import (
+    EventDecodeError,
+    UnknownEventTypeError,
+    decode_event,
+    encode_event,
+)
 
 EVENT = PaymentEvent(
     event_id="evt_1",
@@ -47,6 +53,7 @@ def _encoded(**overrides: object) -> bytes:
         b"[]",
         b'{"event_id": "evt_1"}',
         _encoded(type="payment.exploded"),
+        _encoded(type=["not", "a", "string"]),
         _encoded(amount_minor=-1),
         _encoded(currency="usd"),
         _encoded(created_at="yesterday"),
@@ -56,3 +63,13 @@ def _encoded(**overrides: object) -> bytes:
 def test_invalid_messages_raise_decode_error(data: bytes) -> None:
     with pytest.raises(EventDecodeError):
         decode_event(data)
+
+
+def test_unknown_event_type_has_its_own_error() -> None:
+    with pytest.raises(UnknownEventTypeError, match=r"payment\.exploded"):
+        decode_event(_encoded(type="payment.exploded"))
+
+
+def test_decode_errors_are_permanent() -> None:
+    # Decoding the same bytes again can never succeed: dead-letter, don't retry.
+    assert issubclass(EventDecodeError, PermanentError)
