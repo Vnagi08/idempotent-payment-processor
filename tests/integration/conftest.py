@@ -1,9 +1,10 @@
-"""Fixtures for integration tests: real PostgreSQL and Redis in Docker (testcontainers)."""
+"""Integration fixtures: real PostgreSQL, Redis and Redpanda in Docker (testcontainers)."""
 
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 from alembic import command
@@ -13,7 +14,11 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from infrastructure.db.session import SessionFactory, create_session_factory
 
+if TYPE_CHECKING:
+    from testcontainers.community.postgres import PostgresContainer
+
 ROOT = Path(__file__).resolve().parents[2]
+REDPANDA_IMAGE = "docker.redpanda.com/redpandadata/redpanda:v24.2.7"  # same as compose
 
 
 def _docker_available() -> bool:
@@ -35,17 +40,22 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
 
 
 @pytest.fixture(scope="session")
-def postgres_url() -> Iterator[str]:
+def postgres_container() -> Iterator[PostgresContainer]:
+    """The running container itself — tests may pause/unpause it to simulate outages."""
     from testcontainers.community.postgres import PostgresContainer
 
     with PostgresContainer("postgres:16-alpine", driver="asyncpg") as pg:
-        url = pg.get_connection_url()
         # Build the schema with the REAL migrations — this also tests them.
         config = Config(str(ROOT / "alembic.ini"))
         config.set_main_option("script_location", str(ROOT / "migrations"))
-        config.attributes["database_url"] = url
+        config.attributes["database_url"] = pg.get_connection_url()
         command.upgrade(config, "head")
-        yield url
+        yield pg
+
+
+@pytest.fixture(scope="session")
+def postgres_url(postgres_container: PostgresContainer) -> str:
+    return str(postgres_container.get_connection_url())
 
 
 @pytest.fixture(scope="session")
@@ -56,6 +66,14 @@ def redis_url() -> Iterator[str]:
         host = redis.get_container_host_ip()
         port = redis.get_exposed_port(6379)
         yield f"redis://{host}:{port}/0"
+
+
+@pytest.fixture(scope="session")
+def kafka_bootstrap() -> Iterator[str]:
+    from testcontainers.community.kafka import RedpandaContainer
+
+    with RedpandaContainer(REDPANDA_IMAGE) as redpanda:
+        yield str(redpanda.get_bootstrap_server())
 
 
 @pytest.fixture
