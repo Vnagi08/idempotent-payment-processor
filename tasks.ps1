@@ -11,14 +11,20 @@
     .\tasks.ps1 migrate       # apply DB migrations (alembic upgrade head) using DATABASE_URL
     .\tasks.ps1 test          # run pytest
     .\tasks.ps1 lint          # ruff check + ruff format --check + mypy
+    .\tasks.ps1 simulate      # 10,000 webhooks, ~30% duplicates, against the running stack
+    .\tasks.ps1 simulate --events 2000 --concurrency 32   # extra args go to the script
 #>
 param(
     [Parameter(Mandatory = $true, Position = 0)]
-    [ValidateSet('install', 'up', 'down', 'logs', 'run', 'worker', 'migrate', 'test', 'lint')]
+    [ValidateSet('install', 'up', 'down', 'logs', 'run', 'worker', 'migrate', 'test', 'lint', 'simulate')]
     [string]$Task,
 
     [Parameter(Position = 1)]
-    [string]$Service
+    [string]$Service,
+
+    # Everything after the task (and $Service) - e.g. options for `simulate`.
+    [Parameter(ValueFromRemainingArguments = $true)]
+    [string[]]$Extra
 )
 
 $ErrorActionPreference = 'Stop'
@@ -67,6 +73,14 @@ switch ($Task) {
     'worker' { Assert-Venv; Invoke-Step $Py @('-m', 'interfaces.worker') }
     'migrate' { Assert-Venv; Invoke-Step $Py @('-m', 'alembic', 'upgrade', 'head') }
     'test' { Assert-Venv; Invoke-Step $Py @('-m', 'pytest') }
+    'simulate' {
+        Assert-Venv
+        # `simulate --events 10` binds "--events" to $Service: put it back in front.
+        $simArgs = @('scripts\simulate_duplicates.py')
+        if ($Service) { $simArgs += $Service }
+        if ($Extra) { $simArgs += $Extra }
+        Invoke-Step $Py $simArgs
+    }
     'lint' {
         Assert-Venv
         Invoke-Step $Py @('-m', 'ruff', 'check', '.')
