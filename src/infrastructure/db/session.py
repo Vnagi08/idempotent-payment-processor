@@ -23,7 +23,7 @@ def create_engine(settings: DatabaseSettings) -> AsyncEngine:
         # Waiting for a free pooled connection counts as a timeout too.
         pool_timeout=settings.connect_timeout_seconds,
         echo=settings.echo_sql,
-        # asyncpg: 	imeout bounds connecting, command_timeout every statement.
+        # asyncpg: timeout bounds connecting, command_timeout every statement.
         connect_args={
             "timeout": settings.connect_timeout_seconds,
             "command_timeout": settings.command_timeout_seconds,
