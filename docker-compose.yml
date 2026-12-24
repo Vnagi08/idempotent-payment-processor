@@ -47,8 +47,10 @@ services:
       timeout: 5s
       retries: 15
 
-  # One-shot job: create the topic explicitly (3 partitions) instead of relying on
-  # auto-creation. Safe to re-run: skips creation if the topic already exists.
+  # One-shot job: create the topics explicitly instead of relying on auto-creation.
+  # Safe to re-run: skips a topic that already exists.
+  #   payment-events      3 partitions (unit of parallelism)
+  #   payment-events-dlq  1 partition  (rare failures; one total order to inspect)
   redpanda-init:
     image: docker.redpanda.com/redpandadata/redpanda:v24.2.7
     depends_on:
@@ -57,8 +59,10 @@ services:
     entrypoint: ["/bin/sh", "-c"]
     command:
       - >
-        rpk topic describe ${KAFKA_TOPIC:-payment-events} -X brokers=redpanda:9092 >/dev/null 2>&1
-        || rpk topic create ${KAFKA_TOPIC:-payment-events} --partitions 3 -X brokers=redpanda:9092
+        (rpk topic describe ${KAFKA_TOPIC:-payment-events} -X brokers=redpanda:9092 >/dev/null 2>&1
+        || rpk topic create ${KAFKA_TOPIC:-payment-events} --partitions 3 -X brokers=redpanda:9092)
+        && (rpk topic describe ${KAFKA_DLQ_TOPIC:-payment-events-dlq} -X brokers=redpanda:9092 >/dev/null 2>&1
+        || rpk topic create ${KAFKA_DLQ_TOPIC:-payment-events-dlq} --partitions 1 -X brokers=redpanda:9092)
     restart: "no"
 
   # One-shot job: bring the schema to the latest Alembic revision before the app

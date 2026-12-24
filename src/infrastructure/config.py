@@ -17,6 +17,8 @@ class KafkaSettings(BaseSettings):
 
     bootstrap_servers: str = "localhost:19092"
     topic: str = "payment-events"
+    # Where the worker parks messages it can never process (original bytes + headers).
+    dlq_topic: str = "payment-events-dlq"
     consumer_group: str = "payment-workers"
     # Max time the API waits for the broker to acknowledge a publish before giving up
     # (and returning 503). Must stay well below the provider's webhook timeout.

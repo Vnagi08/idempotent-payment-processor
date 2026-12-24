@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from types import TracebackType
 from typing import Literal, Protocol, Self
 
@@ -77,6 +78,45 @@ class IdempotencyStore(Protocol):
 
     async def get_status(self, event_id: str) -> IdempotencyStatus | None:
         """'processing' (lease held), 'done', 'dead', or None (never seen / expired)."""
+        ...
+
+
+# ----------------------------------------------------------------- dead letters
+
+
+@dataclass(frozen=True)
+class MessageSource:
+    """Where a message was read from (for Kafka: topic, partition, offset)."""
+
+    topic: str
+    partition: int
+    offset: int
+
+
+@dataclass(frozen=True)
+class DeadLetter:
+    """A message we gave up on, with everything needed to investigate or replay it."""
+
+    payload: bytes  # the original message value, byte for byte (replayable as is)
+    source: MessageSource
+    error_type: str  # e.g. "BusinessRuleViolationError"
+    error_message: str
+    attempts: int  # processing attempts made before giving up
+    failed_at: datetime
+    event_id: str | None  # None if the payload could not even be decoded
+
+
+class DeadLetterPublishError(TransientError):
+    """The dead-letter queue did not durably accept the message."""
+
+
+class DeadLetterQueue(Protocol):
+    async def publish(self, letter: DeadLetter) -> None:
+        """Durably store `letter`, or raise DeadLetterPublishError.
+
+        Returning normally means the DLQ has it: only then may the original
+        message's offset be committed.
+        """
         ...
 
 
