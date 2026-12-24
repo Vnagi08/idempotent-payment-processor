@@ -21,11 +21,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from enum import StrEnum
 
 from application.errors import PermanentError
+from application.observability import annotate
 from application.ports import (
     DeadLetter,
     DeadLetterQueue,
@@ -85,6 +87,13 @@ class HandleEventMessage:
         self._clock = clock
 
     async def __call__(self, payload: bytes, source: MessageSource) -> MessageOutcome:
+        started = time.perf_counter()
+        try:
+            return await self._handle(payload, source)
+        finally:
+            annotate(duration_ms=round((time.perf_counter() - started) * 1000, 2))
+
+    async def _handle(self, payload: bytes, source: MessageSource) -> MessageOutcome:
         try:
             event = self._decode(payload)
         except PermanentError as exc:
@@ -92,11 +101,13 @@ class HandleEventMessage:
             await self._dead_letter(payload, source, exc, attempts=1, event_id=None)
             return MessageOutcome.DEAD_LETTERED
 
+        annotate(event_id=event.event_id)
         attempts = 0
 
         async def attempt(number: int) -> ProcessingOutcome:
             nonlocal attempts
             attempts = number
+            annotate(attempt=number)
             return await self._until_final(event, source)
 
         try:
@@ -120,13 +131,7 @@ class HandleEventMessage:
             if outcome is not ProcessingOutcome.IN_PROGRESS:
                 return outcome
             # Log once at INFO, then quietly poll.
-            logger.log(
-                logging.DEBUG if waited else logging.INFO,
-                "lease held elsewhere, waiting event_id=%s partition=%s offset=%s",
-                event.event_id,
-                source.partition,
-                source.offset,
-            )
+            logger.log(logging.DEBUG if waited else logging.INFO, "lease held elsewhere, waiting")
             waited = True
             await self._sleep(self._poll)
 
@@ -156,15 +161,9 @@ class HandleEventMessage:
         await self._retrier.run(
             publish, what=f"dead-letter {source.topic}/{source.partition}@{source.offset}"
         )
-        logger.warning(
-            "event dead-lettered event_id=%s %s/%s@%s attempts=%s error_type=%s: %s",
-            event_id,
-            source.topic,
-            source.partition,
-            source.offset,
-            attempts,
-            letter.error_type,
-            letter.error_message,
+        # Carried by the outcome line the worker writes for this message.
+        annotate(
+            error_type=letter.error_type, error_message=letter.error_message, attempts=attempts
         )
 
     async def _mark_dead(self, event_id: str) -> None:
@@ -173,4 +172,4 @@ class HandleEventMessage:
         except IdempotencyStoreError as exc:
             # The DLQ already has the message — that is what matters. Without the
             # marker a later copy is simply dead-lettered once more.
-            logger.warning("could not mark event dead event_id=%s: %r", event_id, exc)
+            logger.warning("could not mark event dead: %r", exc)

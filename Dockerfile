@@ -28,4 +28,5 @@ RUN useradd --create-home --uid 10001 app
 USER app
 
 EXPOSE 8000
-CMD ["uvicorn", "interfaces.api.app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]
+# serve = settings from env + JSON logs; the app's middleware writes the access line.
+CMD ["uvicorn", "interfaces.api.app:serve", "--factory", "--no-access-log", "--host", "0.0.0.0", "--port", "8000"]

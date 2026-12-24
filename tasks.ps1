@@ -61,7 +61,7 @@ switch ($Task) {
     }
     'run' {
         Assert-Venv
-        Invoke-Step $Py @('-m', 'uvicorn', 'interfaces.api.app:create_app', '--factory',
+        Invoke-Step $Py @('-m', 'uvicorn', 'interfaces.api.app:serve', '--factory', '--no-access-log',
             '--app-dir', 'src', '--host', '127.0.0.1', '--port', $ApiPort, '--reload')
     }
     'worker' { Assert-Venv; Invoke-Step $Py @('-m', 'interfaces.worker') }

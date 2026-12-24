@@ -23,4 +23,4 @@ class IngestWebhook:
 
     async def execute(self, event: PaymentEvent) -> None:
         await self._queue.publish(event)
-        logger.info("event ingested event_id=%s type=%s", event.event_id, event.type)
+        logger.debug("event ingested event_id=%s type=%s", event.event_id, event.type)

@@ -64,7 +64,7 @@ async def test_postgres_outage_is_retried_and_recovers_with_exactly_one_order(
     row_count: RowCount,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    caplog.set_level(logging.INFO)
+    caplog.set_level(logging.DEBUG)  # 'lease released' is a DEBUG line
     engine = create_engine(
         DatabaseSettings(
             _env_file=None,

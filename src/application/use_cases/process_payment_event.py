@@ -24,6 +24,7 @@ from collections.abc import Awaitable, Callable
 from enum import StrEnum
 
 from application.errors import BusinessRuleViolationError, TransientError
+from application.observability import annotate
 from application.ports import (
     DuplicateEventError,
     IdempotencyStore,
@@ -65,6 +66,7 @@ class ProcessPaymentEvent:
         if lease is None:
             status = await self._store.get_status(event.event_id)
             if status == "done":
+                annotate(duplicate_layer="redis")
                 return ProcessingOutcome.DUPLICATE
             if status == "dead":
                 return ProcessingOutcome.DEAD
@@ -91,11 +93,9 @@ class ProcessPaymentEvent:
             released = await self._store.release(lease)
         except IdempotencyStoreError as exc:
             # Redis is the thing that's down: nothing to do, the TTL frees the lease.
-            logger.warning(
-                "could not release lease event_id=%s (expires by TTL): %r", lease.event_id, exc
-            )
+            logger.warning("could not release lease (expires by TTL): %r", exc)
             return
-        logger.info("lease released event_id=%s released=%s", lease.event_id, released)
+        logger.debug("lease released event_id=%s released=%s", lease.event_id, released)
 
     async def _commit_effect(self, event: PaymentEvent) -> ProcessingOutcome:
         async with self._uow_factory() as uow:
@@ -104,10 +104,8 @@ class ProcessPaymentEvent:
                 await uow.processed_events.add(event)
             except DuplicateEventError:
                 await uow.rollback()
-                logger.info(
-                    "duplicate detected by database (processed_events) event_id=%s",
-                    event.event_id,
-                )
+                annotate(duplicate_layer="db")
+                logger.debug("duplicate detected by database (processed_events)")
                 return ProcessingOutcome.DUPLICATE
 
             try:
@@ -121,8 +119,8 @@ class ProcessPaymentEvent:
 
             # Effect and processed_events row become visible together — or not at all.
             await uow.commit()
-            logger.info(
-                "processing payment committed event_id=%s type=%s order_ref=%s amount=%s",
+            logger.debug(
+                "effect committed event_id=%s type=%s order_ref=%s amount=%s",
                 event.event_id,
                 event.type,
                 event.order_ref,

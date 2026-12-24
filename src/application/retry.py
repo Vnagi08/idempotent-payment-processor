@@ -103,6 +103,12 @@ class Retrier:
                     max_attempts,
                     delay,
                     exc,
+                    extra={
+                        "attempt": attempt,
+                        "max_attempts": max_attempts,
+                        "retry_in_s": round(delay, 3),
+                        "error": repr(exc),
+                    },
                 )
                 await self._sleep(delay)
                 attempt += 1

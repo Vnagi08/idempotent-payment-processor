@@ -15,6 +15,7 @@ import logging
 from aiokafka import AIOKafkaProducer
 from aiokafka.errors import KafkaError
 
+from application.observability import annotate
 from application.ports import DeadLetter, DeadLetterPublishError
 from infrastructure.config import KafkaSettings
 
@@ -78,7 +79,8 @@ class KafkaDeadLetterQueue:
                 )
         except (KafkaError, TimeoutError) as exc:
             raise DeadLetterPublishError(f"failed to dead-letter {letter.source}: {exc!r}") from exc
-        logger.info(
+        annotate(dlq_partition=metadata.partition, dlq_offset=metadata.offset)
+        logger.debug(
             "dead letter published topic=%s partition=%s offset=%s for %s/%s@%s",
             metadata.topic,
             metadata.partition,

@@ -9,6 +9,7 @@ from collections.abc import Awaitable, Callable
 from aiokafka import AIOKafkaConsumer, TopicPartition
 from aiokafka.errors import CommitFailedError
 
+from application.observability import log_context
 from application.ports import MessageSource
 from application.retry import Retrier
 from application.use_cases.handle_event_message import HandleEventMessage, MessageOutcome
@@ -37,14 +38,28 @@ class PaymentEventMessageHandler:
         self._handle = handle
 
     async def __call__(self, value: bytes, source: MessageSource) -> None:
-        outcome = await self._handle(value, source)
-        message = {
-            MessageOutcome.PROCESSED: "event processed",
-            MessageOutcome.DUPLICATE: "duplicate skipped",
-            MessageOutcome.ALREADY_DEAD: "already dead-lettered, skipped",
-            MessageOutcome.DEAD_LETTERED: "moved to dead-letter queue",
-        }[outcome]
-        logger.info("%s partition=%s offset=%s", message, source.partition, source.offset)
+        # Everything logged while handling this message carries these fields, plus
+        # whatever inner layers annotate (event_id, attempt, duplicate_layer, ...).
+        with log_context(topic=source.topic, partition=source.partition, offset=source.offset):
+            try:
+                outcome = await self._handle(value, source)
+            except Exception as exc:
+                logger.error(
+                    "event handling failed, offset not committed",
+                    extra={"outcome": "failed", "error": repr(exc)},
+                )
+                raise
+            # THE one line per outcome.
+            level = logging.WARNING if outcome is MessageOutcome.DEAD_LETTERED else logging.INFO
+            logger.log(level, _OUTCOME_MESSAGES[outcome], extra={"outcome": outcome.value})
+
+
+_OUTCOME_MESSAGES = {
+    MessageOutcome.PROCESSED: "event processed",
+    MessageOutcome.DUPLICATE: "duplicate skipped",
+    MessageOutcome.ALREADY_DEAD: "already dead-lettered, skipped",
+    MessageOutcome.DEAD_LETTERED: "moved to dead-letter queue",
+}
 
 
 def build_consumer(settings: KafkaSettings) -> AIOKafkaConsumer:

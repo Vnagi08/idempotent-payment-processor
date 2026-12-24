@@ -8,6 +8,7 @@ import logging
 from aiokafka import AIOKafkaProducer
 from aiokafka.errors import KafkaError
 
+from application.observability import annotate
 from application.ports import EventPublishError
 from domain.entities import PaymentEvent
 from infrastructure.config import KafkaSettings
@@ -53,7 +54,8 @@ class KafkaQueue:
         except (KafkaError, TimeoutError) as exc:
             raise EventPublishError(f"failed to publish {event.event_id}: {exc!r}") from exc
 
-        logger.info(
+        annotate(kafka_partition=metadata.partition, kafka_offset=metadata.offset)
+        logger.debug(
             "event published event_id=%s topic=%s partition=%s offset=%s",
             event.event_id,
             metadata.topic,

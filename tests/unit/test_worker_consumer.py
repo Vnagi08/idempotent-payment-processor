@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import logging
 from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 from aiokafka import TopicPartition
@@ -102,9 +102,8 @@ async def test_rejected_commit_after_rebalance_does_not_crash_the_loop(
 
 
 async def test_poison_message_is_dead_lettered_committed_and_the_next_one_processed(
-    caplog: pytest.LogCaptureFixture,
+    json_logs: list[dict[str, Any]],
 ) -> None:
-    caplog.set_level(logging.INFO, logger="payment_events.worker")
     dlq, db = InMemoryDeadLetterQueue(), FakeDatabase()
     consumer = FakeConsumer([_record(0, b"\x00 garbage"), _record(1)])
 
@@ -113,8 +112,21 @@ async def test_poison_message_is_dead_lettered_committed_and_the_next_one_proces
     assert [letter.source.offset for letter in dlq.letters] == [0]
     assert consumer.committed == [{TP: 1}, {TP: 2}]  # poison committed AFTER the DLQ has it
     assert list(db.orders) == ["ord_evt_1"]  # ...and the worker carried on
-    assert "moved to dead-letter queue partition=0 offset=0" in caplog.text
-    assert "event processed partition=0 offset=1" in caplog.text
+    # Exactly one outcome line per message, with the correlation fields attached.
+    outcomes = [line for line in json_logs if "outcome" in line]
+    assert [(o["outcome"], o["offset"]) for o in outcomes] == [
+        ("dead_lettered", 0),
+        ("processed", 1),
+    ]
+    dead, processed = outcomes
+    assert dead["level"] == "WARNING"
+    assert dead["error_type"] == "EventDecodeError"
+    assert "event_id" not in dead  # undecodable: no id to correlate by
+    assert processed["event_id"] == "evt_1"
+    assert processed["attempt"] == 1
+    assert processed["partition"] == 0
+    assert processed["topic"] == TOPIC
+    assert isinstance(processed["duration_ms"], float)
 
 
 async def test_offset_not_committed_when_the_dlq_publish_fails() -> None:

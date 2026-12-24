@@ -4,18 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import logging
 import signal
 
 from infrastructure.config import WorkerSettings
+from infrastructure.logging_config import configure_logging
 from interfaces.worker.consumer import run_worker
 
 
 async def main() -> None:
     settings = WorkerSettings()
-    logging.basicConfig(
-        level=settings.log_level, format="%(asctime)s %(levelname)s %(name)s %(message)s"
-    )
+    configure_logging(settings.log_level, settings.log_format)
 
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()

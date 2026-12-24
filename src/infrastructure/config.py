@@ -8,6 +8,7 @@ from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from application.retry import RetryPolicy
+from infrastructure.logging_config import LogFormat
 
 
 class KafkaSettings(BaseSettings):
@@ -64,6 +65,8 @@ class IdempotencySettings(BaseSettings):
     done_ttl_seconds: int = Field(default=7 * 24 * 3600, gt=0)
     # How often a worker that found someone else's lease checks again.
     lease_poll_seconds: float = Field(default=1.0, gt=0)
+    # Crash-loop guard: how long a delivery count (deliveries:{event_id}) is kept.
+    delivery_count_ttl_seconds: int = Field(default=24 * 3600, gt=0)
 
     @model_validator(mode="after")
     def _lease_shorter_than_done(self) -> IdempotencySettings:
@@ -113,7 +116,10 @@ class ApiSettings(BaseSettings):
     # Required: the app refuses to start without it. SecretStr hides it in repr/logs.
     webhook_secret: SecretStr = Field(min_length=16)
     log_level: LogLevel = "INFO"
+    log_format: LogFormat = "json"
     kafka: KafkaSettings = Field(default_factory=KafkaSettings)
+    # For GET /stats (row counts).
+    database: DatabaseSettings = Field(default_factory=DatabaseSettings)
 
 
 class WorkerSettings(BaseSettings):
@@ -122,6 +128,12 @@ class WorkerSettings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     log_level: LogLevel = "INFO"
+    log_format: LogFormat = "json"
+    # Prometheus scrapes the worker here (GET :9100/metrics).
+    metrics_port: int = Field(default=9100, gt=0, lt=65536)
+    # Crash-loop guard: an event whose deliveries crashed the worker this many times
+    # is dead-lettered (error_type=CrashLoop) on the next delivery.
+    max_deliveries: int = Field(default=5, ge=1)
     kafka: KafkaSettings = Field(default_factory=KafkaSettings)
     redis: RedisSettings = Field(default_factory=RedisSettings)
     idempotency: IdempotencySettings = Field(default_factory=IdempotencySettings)
