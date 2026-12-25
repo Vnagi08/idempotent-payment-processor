@@ -17,7 +17,7 @@ FastAPI · Pydantic v2 · Kafka (Redpanda) · aiokafka · Redis · PostgreSQL ·
 ![20 copies of one webhook: 19 duplicates skipped, 1 event processed, 1 order](docs/media/demo.gif)
 
 *The same webhook sent 20 times at once → 1 processed, 19 skipped, exactly 1 order.*
-**▶ [Narrated walkthrough, 3 min](docs/media/demo_narrated.mp4)** (voice-over + captions) ·
+**▶ [Narrated walkthrough, 3 min](https://youtu.be/-mqStcnG4Jk)** (voice-over + captions) ·
 [full silent demo, 2 min](#demo)
 
 > CI ([`ci.yml`](.github/workflows/ci.yml)) runs on every push and pull request: ruff,
@@ -63,9 +63,10 @@ at most once and is never lost.
 
 ## Demo
 
-**[demo_narrated.mp4](docs/media/demo_narrated.mp4)** (3:02, 1920×1080, 3.9 MB): six scenes
-with an offline voice-over and burned-in captions
-([script](docs/media/demo_script.md), [captions as .srt](docs/media/demo_narrated.srt)).
+**▶ [Watch the narrated walkthrough on YouTube](https://youtu.be/-mqStcnG4Jk)** (3:02): six
+scenes with an offline voice-over and burned-in captions. Source file:
+[demo_narrated.mp4](docs/media/demo_narrated.mp4) (1920×1080, 3.9 MB) ·
+[script](docs/media/demo_script.md) · [captions as .srt](docs/media/demo_narrated.srt).
 The footage is real: 20 duplicate webhooks, a Postgres outage, a 10,000-webhook run on 3
 workers (PASS) and the 218-test suite, plus cards for the problem, the architecture and the
 Prometheus graphs. It is built by
