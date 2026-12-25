@@ -269,3 +269,68 @@ Torn down with `down -v` (0 containers, 0 volumes left); temp folder deleted.
 After the volume fix: 5 dead letters survive `down` + `up`, and consumer lag is 0.
 
 **Mermaid:** 2 README diagrams + 13 in the notes parse. One README semicolon was fixed.
+
+---
+
+## 7. Addendum: demo media, CI, and a "flaky test in CI"
+
+**Demo media** is generated, not hand-recorded: VHS tapes in `docs/media/tapes/` run
+inside a recording image on the compose network, Playwright takes the screenshots, and
+`docs/media/record.ps1` rebuilds everything (`demo.gif` 0.06 MB, `demo.mp4` 2:02 / 0.6 MB).
+
+**CI** (`.github/workflows/ci.yml`): two parallel jobs on `ubuntu-latest` (2 vCPU, 8 GB),
+Python 3.12 via `astral-sh/setup-uv`:
+
+* *Lint, types, unit tests*: `ruff check`, `ruff format --check`, `mypy --strict`, 205
+  unit tests.
+* *Integration tests*: 13 tests against real PostgreSQL, Redis and Redpanda containers
+  (testcontainers on the runner's Docker) with `REQUIRE_DOCKER=1`. Without Docker, the
+  conftest now **fails** instead of skipping, because a green run with 13 skipped tests
+  proves nothing.
+
+### 7.1 The "flaky test in CI" that wasn't in CI
+
+**What was seen.** To check the CI job before trusting it, it was re-run locally in a fresh
+Linux container (testcontainers through the Docker Desktop socket and
+`host.docker.internal`). In about 60 full-suite runs there were 2 failures: once a raw
+`TimeoutError` in `test_postgres_outage_is_retried_and_recovers_with_exactly_one_order`,
+and once a setup error in a run that took ~60 s longer than normal. Neither traceback was
+captured (the loop kept only the last lines), and neither failure came back in 50+
+further runs, including runs capped at 2 CPUs with a CPU burner next to them.
+
+**What CI actually showed.** The repo is private and `gh` isn't installed locally, so a
+temporary `report` job used the workflow's own token to run `gh run list` and
+`gh run view --log-failed` and pushed the output to a throwaway branch (`ci-debug`),
+readable with plain `git fetch`. Result: **no CI run had ever failed.** A temporary
+`flake-hunt` job ran the three timing-sensitive test files 20× on the runner, with the
+*old* code: **20/20 green**; the outage test took 3.3–3.6 s every time.
+
+**Lesson 1: get the evidence before fixing.** "Flaky in CI" was an assumption. The real
+evidence said "flaky in one local setup, root cause not captured". Always keep the full
+log of a failing run (`--tb=long`, log everything to a file) before you start looping.
+
+**What was still worth changing.** Reading the tests for timing assumptions found four
+places where a test depended on how fast the machine is, not on what the code does:
+
+| Test | Assumption | Why it can fail on a slow machine | Now |
+|---|---|---|---|
+| `test_crash_after_commit` | `waited >= 1.0` (stopwatch) | The 3 s lease is taken during delivery 1. The stopwatch starts *after* delivery 1 and 3 queries, so a slow delivery 1 leaves less than 1 s of lease: the code is right, the test fails | A spy counts how often the redelivery found the lease **held**: `lease_seen_held >= 1` |
+| `test_transient_db_outage` | Postgres serves queries right after `docker unpause` | The jittered delay before attempt 3 can be ~0 s, and timeouts are 1 s. If the thawed DB isn't answering yet, there is one more retry and `len(retry_sleeps) == 2` fails | After unpausing, `wait_until(postgres answers SELECT 1, timeout=30)` |
+| `test_redis_lease` | `sleep(1.2)` outlasts a 1 s TTL | Only a 0.2 s margin, a guess | `wait_until(key no longer exists, timeout=10)` |
+
+`tests/waiting.py` holds the helper: poll a condition with a generous deadline. That is as
+fast as the machine allows, and it fails only if the condition never becomes true.
+
+**Lesson 2: assert behaviour, not durations.** "It waited ≥ 1 s" was a stand-in for "it
+saw the lease held and waited for it". Assert the real thing (a spy, a counter, a state)
+and the test stops depending on the machine.
+
+**Not done, on purpose:** no `skip`, no `xfail`, no blanket retry (`pytest-rerunfailures`).
+Those hide a real race just as well as a fake one.
+
+**How it was verified:**
+
+* Local: the 3 changed files, **20/20** loops green in a Linux container.
+* CI: `flake-hunt` ran the changed files 20× on the runner, and two consecutive full CI
+  runs were green (§7.2).
+* The temporary jobs and the `ci-debug` branch were removed afterwards.

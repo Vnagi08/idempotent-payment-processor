@@ -96,6 +96,8 @@ Alphabetical. Each entry notes the day it was introduced.
 
 **Exponential backoff** — Retry delays that double each time up to a cap (`min(cap, base·2ⁿ⁻¹)`: 0.5, 1, 2, 4 … 15 s), backing off harder the longer a dependency stays down. *(Day 5)*
 
+**Flaky test** — A test that passes or fails on the same code depending on timing, load or ordering. Usual cause: a wall-clock assumption (a fixed sleep, a stopwatch assert, "the container is ready now"). Fix it by waiting on a real condition with a deadline, never by skip/xfail/retry. *(Day 7)*
+
 **Flush** — SQLAlchemy sending pending changes (INSERT/UPDATE) to the database *inside* the open transaction, without committing. We flush the `processed_events` insert immediately so a duplicate fails early. *(Day 4)*
 
 **Four golden signals** — Latency, traffic, errors, saturation: the minimum to monitor for any service (Google SRE). For a consumer, lag is the key saturation signal. *(Day 6)*
