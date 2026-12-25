@@ -14,6 +14,12 @@ Redis outage and poison messages. Each of those is backed by a test.
 FastAPI · Pydantic v2 · Kafka (Redpanda) · aiokafka · Redis · PostgreSQL · SQLAlchemy 2.0
 (asyncpg) · Alembic · Prometheus · pytest + testcontainers · Docker Compose
 
+![20 copies of one webhook: 19 duplicates skipped, 1 event processed, 1 order](docs/media/demo.gif)
+
+*The same webhook sent 20 times at once → 1 processed, 19 skipped, exactly 1 order.*
+**▶ Narrated walkthrough (3 min): coming soon** ([recording script](docs/media/RECORDING_GUIDE.md)) ·
+[full silent demo, 2 min](#demo)
+
 > The test badge is a static count from the last full local run (unit + integration on
 > real containers). There is no CI yet; see [Known limitations](#known-limitations--next-steps).
 
@@ -22,11 +28,12 @@ FastAPI · Pydantic v2 · Kafka (Redpanda) · aiokafka · Redis · PostgreSQL ·
 ## Contents
 
 - [The problem](#the-problem)
+- [Demo](#demo)
 - [Architecture](#architecture)
 - [How exactly-once is guaranteed, layer by layer](#how-exactly-once-is-guaranteed-layer-by-layer)
 - [Failure scenarios and the tests that prove them](#failure-scenarios-and-the-tests-that-prove-them)
 - [Simulation: 10,000 webhooks, 30% duplicates](#simulation-10000-webhooks-30-duplicates)
-- [Observability](#observability)
+- [Observability](#observability) (incl. [screenshots](#screenshots))
 - [Design decisions and trade-offs](#design-decisions-and-trade-offs)
 - [Bugs found during development](#bugs-found-during-development)
 - [Known limitations and next steps](#known-limitations--next-steps)
@@ -50,6 +57,25 @@ A naive handler (`receive → mark order paid → insert payment`) turns each du
 a **double payment**, a double refund, or a corrupted order state. The goal here is the
 **exactly-once effect**: deliveries may repeat, but each `event_id` changes the database
 at most once and is never lost.
+
+---
+
+## Demo
+
+**[demo.mp4](docs/media/demo.mp4)** (2:02, 1280×720, 0.6 MB), four segments recorded
+against the running compose stack:
+
+| # | Segment | What you see |
+|---|---|---|
+| 1 | Duplicate burst | 20 copies of one signed webhook → worker log: 19 `duplicate skipped (redis)`, 1 `event processed` → Postgres: 1 row, `paid` |
+| 2 | Failure recovery | Postgres stopped, webhook still accepted (202) → retries 1–4 with backoff (`gaierror`) → Postgres started → processed on attempt 5 → 1 order |
+| 3 | Simulation | `simulate --events 2000` with 30% duplicates and rule violations → `PASS: orders 1,375 == 1,375 valid payments`, 6/6 checks |
+| 4 | Unit tests | `pytest -m 'not integration'` → 205 passed (the 13 integration tests need Docker; they run separately) |
+
+Nothing is hand-recorded. The segments are [VHS](https://github.com/charmbracelet/vhs)
+scripts in [`docs/media/tapes/`](docs/media/tapes/), and
+[`docs/media/record.ps1`](docs/media/record.ps1) rebuilds the GIF, the MP4 and the
+screenshots from a running stack (`.\tasks.ps1 up`, then `.\docs\media\record.ps1`).
 
 ---
 
@@ -344,6 +370,29 @@ on restart:
 
 Row counts come from one SQL statement (one snapshot). `dead_letters` is the sum of
 end − beginning offsets of the DLQ topic, and reading it never auto-creates the topic.
+
+### Screenshots
+
+Taken with a headless browser (Playwright) right after a 2,000-event simulation
+(`docs/media/capture_screenshots.py`).
+
+**Events processed per second.** The spike is the simulation being drained:
+
+![Prometheus: sum(rate(events_processed_total[30s]))](docs/media/prometheus-events-processed.png)
+
+**Duplicates skipped, by layer.** With Redis up, the lease catches all of them; `db`
+(the UNIQUE-constraint backstop) stays at zero:
+
+![Prometheus: sum by (layer) (rate(duplicates_skipped_total[30s]))](docs/media/prometheus-duplicates-by-layer.png)
+
+**Dead-lettered messages, by error type** (cumulative since the worker started). The
+step from 25 to 50 is this run's 25 deliberate rule violations:
+
+![Prometheus: sum by (error_type) (dlq_total)](docs/media/prometheus-dlq.png)
+
+**`GET /stats`**, counted from Postgres and the DLQ topic:
+
+![GET /stats JSON](docs/media/stats.png)
 
 ---
 
