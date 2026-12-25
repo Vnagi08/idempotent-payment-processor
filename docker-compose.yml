@@ -52,9 +52,12 @@ services:
       retries: 15
 
   # One-shot job: create the topics explicitly instead of relying on auto-creation.
-  # Safe to re-run: skips a topic that already exists.
   #   payment-events      3 partitions (unit of parallelism)
   #   payment-events-dlq  1 partition  (rare failures; one total order to inspect)
+  # It also turns auto-creation OFF (dev-container mode enables it): a client that
+  # connects first, e.g. after the broker restarts on an empty volume, would otherwise
+  # create payment-events with 1 partition, and a 2nd/3rd worker would get nothing.
+  # Safe to re-run: an existing topic with too few partitions gets the missing ones.
   redpanda-init:
     image: docker.redpanda.com/redpandadata/redpanda:v24.2.7
     depends_on:
@@ -62,11 +65,23 @@ services:
         condition: service_healthy
     entrypoint: ["/bin/sh", "-c"]
     command:
-      - >
-        (rpk topic describe ${KAFKA_TOPIC:-payment-events} -X brokers=redpanda:9092 >/dev/null 2>&1
-        || rpk topic create ${KAFKA_TOPIC:-payment-events} --partitions 3 -X brokers=redpanda:9092)
-        && (rpk topic describe ${KAFKA_DLQ_TOPIC:-payment-events-dlq} -X brokers=redpanda:9092 >/dev/null 2>&1
-        || rpk topic create ${KAFKA_DLQ_TOPIC:-payment-events-dlq} --partitions 1 -X brokers=redpanda:9092)
+      - |
+        set -e
+        export RPK_BROKERS=redpanda:9092 RPK_ADMIN_HOSTS=redpanda:9644
+        rpk cluster config set auto_create_topics_enabled false
+        ensure() {
+          have=$$(rpk topic list | awk -v t="$$1" '$$1 == t { print $$2 }')
+          if [ -z "$$have" ]; then
+            rpk topic create "$$1" --partitions "$$2"
+          elif [ "$$have" -lt "$$2" ]; then
+            echo "$$1 has $$have partition(s), expected $$2: adding $$(($$2 - have))"
+            rpk topic add-partitions "$$1" --num "$$(($$2 - have))"
+          else
+            echo "$$1 ok: $$have partition(s)"
+          fi
+        }
+        ensure ${KAFKA_TOPIC:-payment-events} 3
+        ensure ${KAFKA_DLQ_TOPIC:-payment-events-dlq} 1
     restart: "no"
 
   # One-shot job: bring the schema to the latest Alembic revision before the app
