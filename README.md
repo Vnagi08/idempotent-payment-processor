@@ -5,7 +5,7 @@ webhook → Kafka → worker pipeline that applies every payment event's effect 
 once**, through duplicates, concurrent deliveries, worker crashes, database outages, a
 Redis outage and poison messages. Each of those is backed by a test.
 
-![tests](https://img.shields.io/badge/tests-218%20passed-brightgreen)
+[![CI](https://github.com/Vnagi08/idempotent-payment-processor/actions/workflows/ci.yml/badge.svg)](https://github.com/Vnagi08/idempotent-payment-processor/actions/workflows/ci.yml)
 ![python](https://img.shields.io/badge/python-3.12%2B-blue)
 ![license](https://img.shields.io/badge/license-MIT-lightgrey)
 ![mypy](https://img.shields.io/badge/mypy-strict-blue)
@@ -20,8 +20,9 @@ FastAPI · Pydantic v2 · Kafka (Redpanda) · aiokafka · Redis · PostgreSQL ·
 **▶ Narrated walkthrough (3 min): coming soon** ([recording script](docs/media/RECORDING_GUIDE.md)) ·
 [full silent demo, 2 min](#demo)
 
-> The test badge is a static count from the last full local run (unit + integration on
-> real containers). There is no CI yet; see [Known limitations](#known-limitations--next-steps).
+> CI ([`ci.yml`](.github/workflows/ci.yml)) runs on every push and pull request: ruff,
+> mypy --strict, 205 unit tests, and 13 integration tests against real PostgreSQL, Redis
+> and Redpanda containers (testcontainers).
 
 ---
 
@@ -70,7 +71,7 @@ against the running compose stack:
 | 1 | Duplicate burst | 20 copies of one signed webhook → worker log: 19 `duplicate skipped (redis)`, 1 `event processed` → Postgres: 1 row, `paid` |
 | 2 | Failure recovery | Postgres stopped, webhook still accepted (202) → retries 1–4 with backoff (`gaierror`) → Postgres started → processed on attempt 5 → 1 order |
 | 3 | Simulation | `simulate --events 2000` with 30% duplicates and rule violations → `PASS: orders 1,375 == 1,375 valid payments`, 6/6 checks |
-| 4 | Unit tests | `pytest -m 'not integration'` → 205 passed (the 13 integration tests need Docker; they run separately) |
+| 4 | Unit tests | `pytest -m 'not integration'` → 205 passed (the 13 integration tests need Docker; they run in [CI](.github/workflows/ci.yml)) |
 
 Nothing is hand-recorded. The segments are [VHS](https://github.com/charmbracelet/vhs)
 scripts in [`docs/media/tapes/`](docs/media/tapes/), and
@@ -489,20 +490,18 @@ And on the final polish day, the fresh-clone check found two more:
   becomes a duplicate (no effect), but an unbounded replay window isn't best practice.
 * **`/metrics` and `/stats` are unauthenticated**, and Prometheus has no alert rules and no
   dashboard yet.
-* **No CI.** Tests run locally (218 passing, integration on real containers); the badge is
-  static. The task runner (`tasks.ps1`) is PowerShell-first. The underlying `docker
-  compose` / `python` commands work anywhere.
+* **The task runner (`tasks.ps1`) is PowerShell-first.** The underlying `docker compose` /
+  `python` commands work anywhere (CI runs them on Linux).
 * **Laptop benchmarks.** The simulation proves correctness under duplicates and
   concurrency. Its throughput numbers are not production capacity.
 
 **Next steps**
 
-1. GitHub Actions: ruff + mypy + unit tests on every push; integration tests with Docker.
-2. Transactional outbox for downstream side effects.
-3. DLQ replay script (re-publish selected dead letters after a fix).
-4. Grafana dashboard + alert rules: lag, `dlq_total`, `worker_crashes_total`,
+1. Transactional outbox for downstream side effects.
+2. DLQ replay script (re-publish selected dead letters after a fix).
+3. Grafana dashboard + alert rules: lag, `dlq_total`, `worker_crashes_total`,
    `redis_unavailable_total`, p99.
-5. Dead-letter records in Postgres (so `dead` survives Redis), webhook timestamp
+4. Dead-letter records in Postgres (so `dead` survives Redis), webhook timestamp
    tolerance, more partitions.
 
 ---
