@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import uuid
 from collections.abc import AsyncIterator
 
@@ -10,6 +9,7 @@ import pytest
 from redis.asyncio import Redis
 
 from infrastructure.idempotency.redis_store import RedisIdempotencyStore
+from waiting import wait_until
 
 pytestmark = pytest.mark.integration
 
@@ -45,7 +45,11 @@ async def test_release_after_expiry_does_not_delete_the_new_owners_lease(client:
     lease_a = await worker_a.try_acquire(event_id)
     assert lease_a is not None
 
-    await asyncio.sleep(1.2)  # A's lease expires (A is slow, not dead)
+    async def lease_a_expired() -> bool:
+        return await client.exists(f"idem:{event_id}") == 0
+
+    # A's lease expires (A is slow, not dead). Poll Redis instead of sleeping a guess.
+    await wait_until(lease_a_expired, timeout=10, what="the 1 s lease to expire")
     lease_b = await worker_b.try_acquire(event_id)
     assert lease_b is not None
 

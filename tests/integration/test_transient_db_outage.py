@@ -3,8 +3,8 @@
 The Postgres container is PAUSED (frozen: connections hang, nothing answers). With
 1 s connect/command timeouts each attempt fails fast as PersistenceUnavailableError,
 the lease is released, and the retrier backs off. The injected sleep unpauses the
-container on the 2nd retry, so the outage length is deterministic while the
-failures themselves are real asyncpg timeouts.
+container on the 2nd retry and waits until Postgres answers again, so the outage
+length is deterministic while the failures themselves are real asyncpg timeouts.
 """
 
 from __future__ import annotations
@@ -17,6 +17,9 @@ from typing import TYPE_CHECKING
 
 import pytest
 from redis.asyncio import Redis
+from sqlalchemy import exc as sa_exc
+from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.pool import NullPool
 
 from application.ports import MessageSource
 from application.retry import Retrier, RetryPolicy
@@ -30,6 +33,7 @@ from infrastructure.db.session import create_engine, create_session_factory
 from infrastructure.db.unit_of_work import SqlAlchemyUnitOfWork
 from infrastructure.idempotency.redis_store import RedisIdempotencyStore
 from infrastructure.messaging.codec import decode_event, encode_event
+from waiting import wait_until
 
 if TYPE_CHECKING:
     from testcontainers.community.postgres import PostgresContainer
@@ -79,10 +83,27 @@ async def test_postgres_outage_is_retried_and_recovers_with_exactly_one_order(
     container = postgres_container.get_wrapped_container()
     retry_sleeps: list[float] = []
 
+    # Separate engine without a pool: probes never reuse a connection broken by the pause.
+    probe = create_async_engine(
+        postgres_url, poolclass=NullPool, connect_args={"timeout": 1, "command_timeout": 1}
+    )
+
+    async def postgres_answers() -> bool:
+        try:
+            async with probe.connect() as conn:
+                await conn.exec_driver_sql("SELECT 1")
+        except (OSError, TimeoutError, sa_exc.DBAPIError):
+            return False
+        return True
+
     async def sleep_then_maybe_recover(seconds: float) -> None:
         retry_sleeps.append(seconds)
         if len(retry_sleeps) == RETRIES_BEFORE_RECOVERY:
-            container.unpause()  # the outage ends
+            container.unpause()  # the outage ends...
+            # ...but a thawed Postgres is not instantly serving, and the jittered delay
+            # below can be ~0 s. Wait until it really answers, so the next attempt
+            # meets a working database however slow the machine is.
+            await wait_until(postgres_answers, timeout=30, what="Postgres to answer again")
         await asyncio.sleep(seconds)
 
     handler = HandleEventMessage(
@@ -106,6 +127,7 @@ async def test_postgres_outage_is_retried_and_recovers_with_exactly_one_order(
         if container.status == "paused":
             container.unpause()
         await engine.dispose()
+        await probe.dispose()
 
     assert outcome is MessageOutcome.PROCESSED
     assert len(retry_sleeps) == RETRIES_BEFORE_RECOVERY  # failed twice, then succeeded
