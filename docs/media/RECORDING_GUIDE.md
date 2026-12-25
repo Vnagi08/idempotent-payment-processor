@@ -130,9 +130,9 @@ docker compose exec -T postgres psql -U payments -d payments -c "SELECT order_re
 
 1. Trim the start and end; export MP4, 1080p.
 2. Upload as **unlisted** on YouTube (or attach it to a GitHub release).
-3. In `README.md`, replace the placeholder at the top
-   (`▶ Narrated walkthrough (3 min): coming soon`) with the link, e.g.
-   `[▶ Narrated walkthrough (3 min)](https://youtu.be/<id>)`.
+3. In `README.md`, point the `▶ Narrated walkthrough` link at the top to your recording
+   (e.g. `https://youtu.be/<id>`) instead of the generated `docs/media/demo_narrated.mp4`,
+   or add it next to it.
 4. Commit: `docs: link the narrated walkthrough video`.
 
 ## If something goes wrong on camera

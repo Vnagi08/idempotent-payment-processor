@@ -17,7 +17,7 @@ FastAPI · Pydantic v2 · Kafka (Redpanda) · aiokafka · Redis · PostgreSQL ·
 ![20 copies of one webhook: 19 duplicates skipped, 1 event processed, 1 order](docs/media/demo.gif)
 
 *The same webhook sent 20 times at once → 1 processed, 19 skipped, exactly 1 order.*
-**▶ Narrated walkthrough (3 min): coming soon** ([recording script](docs/media/RECORDING_GUIDE.md)) ·
+**▶ [Narrated walkthrough, 3 min](docs/media/demo_narrated.mp4)** (voice-over + captions) ·
 [full silent demo, 2 min](#demo)
 
 > CI ([`ci.yml`](.github/workflows/ci.yml)) runs on every push and pull request: ruff,
@@ -63,7 +63,18 @@ at most once and is never lost.
 
 ## Demo
 
-**[demo.mp4](docs/media/demo.mp4)** (2:02, 1280×720, 0.6 MB), four segments recorded
+**[demo_narrated.mp4](docs/media/demo_narrated.mp4)** (3:02, 1920×1080, 3.9 MB): six scenes
+with an offline voice-over and burned-in captions
+([script](docs/media/demo_script.md), [captions as .srt](docs/media/demo_narrated.srt)).
+The footage is real: 20 duplicate webhooks, a Postgres outage, a 10,000-webhook run on 3
+workers (PASS) and the 218-test suite, plus cards for the problem, the architecture and the
+Prometheus graphs. It is built by
+[`docs/media/narrated/record_narrated.ps1`](docs/media/narrated/record_narrated.ps1):
+VHS footage, Playwright cards, [piper](https://github.com/rhasspy/piper) text-to-speech,
+ffmpeg. Nothing is hand-recorded or hand-edited. To narrate it yourself instead, see
+[RECORDING_GUIDE.md](docs/media/RECORDING_GUIDE.md).
+
+**[demo.mp4](docs/media/demo.mp4)** (2:02, 1280×720, 0.6 MB, silent), four segments recorded
 against the running compose stack:
 
 | # | Segment | What you see |
@@ -465,6 +476,18 @@ And on the final polish day, the fresh-clone check found two more:
   the simulation has a preflight that fails in about a second, before sending anything.
 * **`docker compose down` wiped Kafka**, including every DLQ message, because Redpanda
   had no volume. It now has one, so the DLQ and consumer offsets survive restarts.
+
+Recording the narrated demo found one more:
+
+* **The main topic had silently shrunk to 1 partition**, so `--scale worker=3` did
+  nothing: one worker processed all 7,030 events of a 10,000-event run (Prometheus, per
+  instance) and the drain took 81 s instead of ~9 s. Cause: Redpanda's dev mode
+  auto-creates topics. When the broker restarted on its new, empty volume, the
+  already-connected API/worker re-created `payment-events` with the default 1 partition
+  before `redpanda-init` ran, and the init job skipped it because it already existed.
+  Fix: `redpanda-init` turns auto-creation off and *adds* missing partitions to an
+  existing topic. The recorder now waits until the consumer group shows N members owning
+  the partitions before it records.
 
 ---
 
