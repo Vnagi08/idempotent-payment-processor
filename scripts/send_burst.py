@@ -2,6 +2,7 @@
 
 Usage:
     .venv\\Scripts\\python.exe scripts\\send_burst.py --event-id evt_burst --count 20
+    .venv\\Scripts\\python.exe scripts\\send_burst.py --event-id evt_b2 --order-ref ord_b2
 
 Reads WEBHOOK_SECRET from .env; API URL from --url or $API_PORT (default 8000).
 Standard library only.
@@ -48,6 +49,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--event-id", required=True)
     parser.add_argument("--count", type=int, default=20)
+    parser.add_argument("--order-ref", default="ord_42", help="order the payment is for")
     port = os.environ.get("API_PORT", "8000")
     parser.add_argument("--url", default=f"http://127.0.0.1:{port}/webhooks/payments")
     args = parser.parse_args()
@@ -60,7 +62,7 @@ def main() -> None:
         "type": "payment.succeeded",
         "amount": 1999,
         "currency": "USD",
-        "order_ref": "ord_42",
+        "order_ref": args.order_ref,
         "created_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
     body = json.dumps(payload, separators=(",", ":")).encode()
