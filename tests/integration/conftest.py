@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -34,6 +35,10 @@ def _docker_available() -> bool:
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     integration = [item for item in items if "integration" in item.keywords]
     if integration and not _docker_available():
+        # Locally, no Docker means skip. In CI (REQUIRE_DOCKER=1) it must fail instead:
+        # a green run with every integration test skipped would prove nothing.
+        if os.environ.get("REQUIRE_DOCKER") == "1":
+            raise pytest.UsageError("REQUIRE_DOCKER=1 but Docker is not reachable")
         skip = pytest.mark.skip(reason="Docker is not running (needed for testcontainers)")
         for item in integration:
             item.add_marker(skip)
