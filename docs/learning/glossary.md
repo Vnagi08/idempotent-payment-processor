@@ -50,6 +50,8 @@ Alphabetical. Each entry notes the day it was introduced.
 
 **Compare-and-delete** — Deleting a key only if it still holds the value you expect, in one atomic step (a Redis Lua script). Our lease release uses it so a worker never deletes another worker’s lease. *(Day 5)*
 
+**Compose project name** — The prefix Docker Compose gives a stack’s containers, networks and volumes (`name:` in the file, overridden by `-p` / `COMPOSE_PROJECT_NAME`). A different name = a completely separate stack with its own empty volumes, which is how the fresh-clone check ran beside the real one. *(Day 7)*
+
 **Constant-time comparison** — Comparing secrets in time that doesn’t depend on where they first differ (`hmac.compare_digest`), preventing timing attacks. *(Day 1)*
 
 **Consumer** — A client that reads messages from topic partitions. Our worker is one. *(Day 2)*
@@ -90,11 +92,15 @@ Alphabetical. Each entry notes the day it was introduced.
 
 **Exactly-once effect** — The goal of this project: even if a message is *delivered* several times, its *effect* (an order paid, a refund recorded) happens once. Achieved by at-least-once delivery + idempotent processing. *(Day 2)*
 
+**Exactly-once semantics (Kafka)** — Kafka’s transactional producer + read-committed consumers: exactly once *within Kafka* (topic to topic). It does not make a write to an outside database happen once, which is why we rely on an idempotent effect instead. *(Day 7)*
+
 **Exponential backoff** — Retry delays that double each time up to a cap (`min(cap, base·2ⁿ⁻¹)`: 0.5, 1, 2, 4 … 15 s), backing off harder the longer a dependency stays down. *(Day 5)*
 
 **Flush** — SQLAlchemy sending pending changes (INSERT/UPDATE) to the database *inside* the open transaction, without committing. We flush the `processed_events` insert immediately so a duplicate fails early. *(Day 4)*
 
 **Four golden signals** — Latency, traffic, errors, saturation: the minimum to monitor for any service (Google SRE). For a consumer, lag is the key saturation signal. *(Day 6)*
+
+**Fresh-clone check** — Cloning the published repo into an empty folder and following only its README/`.env.example` to a passing run. It finds the steps and files that work only on the author’s machine (ours found a port collision). *(Day 7)*
 
 **Full jitter** — Choosing each retry delay uniformly at random in `[0, ceiling)`, so workers that failed together retry at different moments. *(Day 5)*
 
@@ -148,7 +154,11 @@ Alphabetical. Each entry notes the day it was introduced.
 
 **Minor units** — The smallest unit of a currency (cents for USD). Amounts are stored as integers of minor units to avoid floating-point errors. *(Day 1)*
 
+**MIT License** — A short permissive open-source license: anyone may use, copy, modify and distribute the code, provided the copyright notice is kept; no warranty. *(Day 7)*
+
 **mypy (strict)** — Static type checker; strict mode requires type hints everywhere and forbids implicit `Any`. *(Day 1)*
+
+**Named volume** — Docker-managed storage that outlives its container: survives `docker compose down`, removed only by `down -v`. Postgres and (since Day 7) Redpanda keep their data in one. *(Day 7)*
 
 **Naming convention (SQLAlchemy)** — Template for constraint names on `MetaData` (e.g. `uq_%(table_name)s_%(column_0_name)s`), giving stable names like `uq_processed_events_event_id` that code and migrations rely on. *(Day 4)*
 
@@ -168,7 +178,11 @@ Alphabetical. Each entry notes the day it was introduced.
 
 **Port** — An interface the application layer defines for something it needs from outside (e.g. `EventQueue`); implemented by adapters. *(Day 2)*
 
+**Port collision** — Two services wanting the same host port. On Windows it can be silent: Docker reports the port as published while a local service keeps answering, so clients reach the wrong server. Avoided by publishing Postgres on 55432. *(Day 7)*
+
 **PostgreSQL** — Relational database; stores orders, refunds and `processed_events` and enforces `UNIQUE(event_id)` (from Day 4). *(Day 1)*
+
+**Preflight check** — Verifying every dependency before starting expensive work, so a misconfiguration fails in seconds with a clear message. The simulation checks the API, our Postgres schema and the Kafka topic before sending anything. *(Day 7)*
 
 **Producer** — A client that writes messages to a topic. Our API’s `KafkaQueue` wraps one. *(Day 2)*
 
@@ -239,6 +253,8 @@ Alphabetical. Each entry notes the day it was introduced.
 **Topic** — A named stream of messages in Kafka (ours: `payment-events`), split into partitions. *(Day 2)*
 
 **Transaction** — A group of database statements applied as one unit: `BEGIN` … `COMMIT` (all take effect) or `ROLLBACK` (none do). *(Day 4)*
+
+**Transactional outbox** — Writing an “event to publish” row in the same DB transaction as the business change, and publishing it afterwards from that table. It makes outgoing side effects as reliable as the commit itself. A next step for this project. *(Day 7)*
 
 **Transient error** — A temporary failure of something outside the event (connection lost, timeout, server restarting) that may succeed if tried again later. Retried with backoff. Our base class: `TransientError`. *(Day 5)*
 
