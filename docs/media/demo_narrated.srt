@@ -1,0 +1,103 @@
+1
+00:00:00,600 --> 00:00:04,882
+Payment providers send webhooks at least once, not exactly once.
+
+2
+00:00:05,032 --> 00:00:11,056
+If a reply is slow or lost, they send the same event again, sometimes many copies at once.
+
+3
+00:00:11,206 --> 00:00:14,525
+A naive handler turns every copy into another payment.
+
+4
+00:00:14,675 --> 00:00:19,328
+This project applies each payment event exactly once, whatever arrives.
+
+5
+00:00:20,600 --> 00:00:24,847
+A FastAPI endpoint checks the signature and validates the payload.
+
+6
+00:00:24,997 --> 00:00:30,406
+It answers 202 only after Kafka has stored the event, keyed by its event ID.
+
+7
+00:00:30,556 --> 00:00:34,420
+A worker takes a short Redis lease as a fast duplicate check.
+
+8
+00:00:34,570 --> 00:00:38,841
+Then it writes the order and the event ID in one Postgres transaction.
+
+9
+00:00:38,991 --> 00:00:42,658
+A unique constraint on the event ID is the final guarantee.
+
+10
+00:00:46,600 --> 00:00:50,801
+Here is a retry storm: the same signed webhook, twenty times at once.
+
+11
+00:00:50,951 --> 00:00:55,547
+The API accepts all twenty, because its job is only to store them safely.
+
+12
+00:00:55,697 --> 00:01:00,339
+The worker processed the event once and skipped nineteen duplicates at the Redis layer.
+
+13
+00:01:00,489 --> 00:01:03,401
+Postgres holds exactly one paid order.
+
+14
+00:01:12,600 --> 00:01:15,791
+Now the database goes down, and a payment arrives.
+
+15
+00:01:15,941 --> 00:01:20,525
+The API still answers 202, because the event is safe in Kafka.
+
+16
+00:01:20,675 --> 00:01:25,886
+The worker retries with exponential backoff and jitter, and does not commit the Kafka offset.
+
+17
+00:01:26,036 --> 00:01:30,492
+About ten seconds later Postgres is back, and the next attempt succeeds.
+
+18
+00:01:30,642 --> 00:01:34,449
+Exactly one order. Nothing lost, nothing doubled.
+
+19
+00:01:48,600 --> 00:01:54,868
+The simulation sends ten thousand webhooks, with thirty percent duplicates and deliberate rule violations.
+
+20
+00:01:55,018 --> 00:02:00,739
+Three workers drain the queue, then six consistency checks compare the database with what was sent.
+
+21
+00:02:00,889 --> 00:02:04,754
+Every valid payment became exactly one order. Pass.
+
+22
+00:02:22,633 --> 00:02:27,415
+Measured earlier, three workers cut the drain time from seventy seconds to nine.
+
+23
+00:02:28,600 --> 00:02:35,111
+Two hundred and eighteen tests pass, including integration tests on real Postgres, Redis and Redpanda.
+
+24
+00:02:35,261 --> 00:02:38,208
+GitHub Actions runs all of them on every push.
+
+25
+00:02:50,867 --> 00:02:56,414
+Prometheus shows the duplicates being caught and the rule violations going to the dead-letter queue.
+
+26
+00:02:57,600 --> 00:03:00,083
+The code and the design notes are on GitHub.
