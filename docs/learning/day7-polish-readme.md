@@ -334,3 +334,45 @@ Those hide a real race just as well as a fake one.
 * CI: `flake-hunt` ran the changed files 20× on the runner, and two consecutive full CI
   runs were green (§7.2).
 * The temporary jobs and the `ci-debug` branch were removed afterwards.
+
+### 7.2 CI runs (real results)
+
+| Run | Commit | Code | Lint + types + unit | Integration | `flake-hunt` (3 files × 20) |
+|---|---|---|---|---|---|
+| #1 | `3090fd5` | first workflow | ✓ | ✓ | – |
+| #2 | `a132cac` | old tests + temp jobs | ✓ | ✓ | ✓ 20/20 (old code) |
+| #3 | `8128fae` | condition-based waits | ✓ | ✓ | ✓ 20/20 (new code) |
+| #4 | `0445f00` | flake-hunt removed, README badge | ✓ | ✓ | – |
+
+Runner: `ubuntu-latest`, 2 vCPU, 8 GB. The outage test took 3.3–3.6 s on it.
+
+**Reading CI without `gh`.** The workflow's own `GITHUB_TOKEN` (with `actions: read`) can
+run `gh run view --log-failed` *inside* CI; pushing the output to a scratch branch makes it
+readable with an ordinary `git fetch`. It's a stopgap: installing `gh` and running
+`gh auth login` is the normal way.
+
+### 7.3 Bug #3: one partition, found by the demo video
+
+The narrated video's simulation scene ran with `--scale worker=3` and drained at one
+worker's speed (81 s). Prometheus, per instance: one worker processed **7,030**, the other
+two **0**. `rpk topic list`: `payment-events  1 partition`.
+
+Chain of events: Redpanda runs in `dev-container` mode, which **auto-creates topics**. On
+Day 7 the broker was recreated with a new, empty volume (§2.4) while the API and worker
+kept running. Their reconnect auto-created `payment-events` with the default of 1
+partition, before `redpanda-init` ran. The init job only checked "does the topic exist?",
+so it skipped it, on every later `up` too.
+
+Why nothing noticed: with 1 worker, 1 partition behaves the same. Correctness never
+depended on partitions; only scaling did.
+
+Fix (compose `redpanda-init`): `rpk cluster config set auto_create_topics_enabled false`
+(persisted in the volume), then "ensure" each topic: create it, or `rpk topic
+add-partitions` up to the expected count. Adding partitions changes key → partition for
+*future* events only; done on a drained topic (lag 0), nothing is reordered. The recorder
+now waits for the consumer group (N members owning the partitions) instead of a fixed
+sleep, which is the same lesson as §7.1.
+
+**Lesson: "exists" is not "correct".** An idempotent setup step should check the
+*properties* it relies on (partition count), not just presence.
+
