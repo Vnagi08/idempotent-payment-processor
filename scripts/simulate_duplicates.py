@@ -50,6 +50,7 @@ from typing import Any
 import asyncpg  # type: ignore[import-untyped]
 from aiokafka import AIOKafkaConsumer, TopicPartition
 from aiokafka.admin import AIOKafkaAdminClient
+from aiokafka.errors import KafkaError
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -335,6 +336,57 @@ class DbFacts:
     clock_offset_ms: float
 
 
+async def _check_database(dsn: str) -> None:
+    conn = await asyncpg.connect(dsn, timeout=5)
+    try:
+        if await conn.fetchval("SELECT to_regclass('public.processed_events')") is None:
+            raise SystemExit(
+                "connected to a Postgres WITHOUT our schema (no processed_events table).\n"
+                "  Probably a different Postgres on the same port: set POSTGRES_PORT and\n"
+                "  DATABASE_URL in .env to a free port (default 55432), then .\\tasks.ps1 up"
+            )
+    finally:
+        await conn.close()
+
+
+async def _check_kafka(bootstrap: str, topic: str) -> None:
+    admin = AIOKafkaAdminClient(bootstrap_servers=bootstrap, request_timeout_ms=5000)
+    await asyncio.wait_for(admin.start(), 10)
+    try:
+        if topic not in await admin.list_topics():
+            raise SystemExit(f"Kafka topic {topic!r} does not exist (did redpanda-init run?)")
+    finally:
+        await admin.close()
+
+
+def preflight(api: str, dsn: str, bootstrap: str, topic: str) -> None:
+    """Fail in seconds, BEFORE sending anything, if a dependency is wrong or missing."""
+    checks: list[tuple[str, str]] = []
+    try:
+        http_json(f"{api}/health")
+    except OSError as exc:
+        checks.append(("API", f"{api}/health unreachable ({exc!r}); is the stack up?"))
+    try:
+        asyncio.run(_check_database(dsn))
+    except (OSError, TimeoutError, asyncpg.PostgresError) as exc:
+        checks.append(
+            (
+                "Postgres",
+                f"{exc!r}\n    DATABASE_URL must point at the compose Postgres (POSTGRES_PORT, "
+                "default 55432).\n    'password authentication failed' usually means another "
+                "Postgres owns that port.",
+            )
+        )
+    try:
+        asyncio.run(_check_kafka(bootstrap, topic))
+    except (OSError, TimeoutError, KafkaError) as exc:
+        checks.append(("Kafka", f"{bootstrap} unreachable ({exc!r})"))
+    if checks:
+        details = "\n".join(f"  {name}: {problem}" for name, problem in checks)
+        raise SystemExit(f"preflight failed - nothing was sent:\n{details}")
+    print("preflight ok: API, Postgres (our schema), Kafka topic")
+
+
 async def read_db(dsn: str, plan: Plan, first_accepted: dict[str, float]) -> DbFacts:
     conn = await asyncpg.connect(dsn)
     try:
@@ -491,6 +543,7 @@ def main() -> int:
     topic = setting(env, "KAFKA_TOPIC", "payment-events")
     group = setting(env, "KAFKA_CONSUMER_GROUP", "payment-workers")
 
+    preflight(args.api, dsn, bootstrap, topic)
     seed = args.seed if args.seed is not None else secrets.randbelow(2**31)
     plan = make_plan(args.events, args.duplicate_ratio, args.violations, seed)
     print(
