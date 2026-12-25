@@ -21,3 +21,6 @@ htmlcov/
 .idea/
 Thumbs.db
 .DS_Store
+
+# Demo recording segments (docs/media/record.ps1)
+docs/media/.build/
