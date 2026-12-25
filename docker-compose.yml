@@ -41,6 +41,10 @@ services:
       - --advertise-kafka-addr=internal://redpanda:9092,external://localhost:${KAFKA_PORT:-19092}
     ports:
       - "${KAFKA_PORT:-19092}:19092"
+    # Topics, messages (incl. the DLQ - the only copy of a parked event) and consumer
+    # offsets survive `docker compose down`. Only `down -v` wipes them.
+    volumes:
+      - redpanda-data:/var/lib/redpanda/data
     healthcheck:
       test: ["CMD-SHELL", "rpk cluster health | grep -E 'Healthy:.+true' || exit 1"]
       interval: 5s
@@ -138,3 +142,4 @@ services:
 
 volumes:
   pgdata:
+  redpanda-data:
