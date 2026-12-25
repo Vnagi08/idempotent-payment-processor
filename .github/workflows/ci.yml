@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+# A newer push to the same branch makes the older run pointless.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-and-unit:
+    name: Lint, types, unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: pyproject.toml
+
+      - name: Install
+        run: |
+          uv venv --python 3.12
+          uv pip install -e ".[dev]"
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+
+      - name: ruff check
+        run: ruff check . --output-format=github
+
+      - name: ruff format
+        run: ruff format --check .
+
+      - name: mypy --strict
+        run: mypy --strict
+
+      - name: Unit tests
+        run: pytest -m "not integration"
+
+  integration:
+    name: Integration tests (testcontainers)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      # Fail, don't skip, if Docker is unreachable (see tests/integration/conftest.py).
+      REQUIRE_DOCKER: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: pyproject.toml
+
+      - name: Install
+        run: |
+          uv venv --python 3.12
+          uv pip install -e ".[dev]"
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+
+      - name: Pull images
+        run: |
+          docker pull -q postgres:16-alpine
+          docker pull -q redis:7-alpine
+          docker pull -q docker.redpanda.com/redpandadata/redpanda:v24.2.7
+
+      - name: Integration tests (real PostgreSQL, Redis, Redpanda)
+        run: pytest -m integration
