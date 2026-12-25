@@ -31,7 +31,7 @@ class DatabaseSettings(BaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="DATABASE_", env_file=".env", extra="ignore")
 
-    url: str = "postgresql+asyncpg://payments:payments@localhost:5432/payments"
+    url: str = "postgresql+asyncpg://payments:payments@localhost:55432/payments"
     pool_size: int = Field(default=5, gt=0)
     echo_sql: bool = False
     # Fail fast instead of hanging when Postgres is down or unresponsive: the error is
