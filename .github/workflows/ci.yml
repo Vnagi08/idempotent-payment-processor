@@ -76,60 +76,11 @@ jobs:
         run: pytest -m integration
 
   # ---------------------------------------------------------------------------------
-  # TEMPORARY (flake investigation) - removed once CI is green twice in a row.
+  # TEMPORARY (flake investigation): CI results -> branch ci-debug. Removed next.
   # ---------------------------------------------------------------------------------
-  flake-hunt:
-    name: "TEMP: suspect integration tests x20"
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    env:
-      REQUIRE_DOCKER: "1"
-    steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
-        with:
-          python-version: "3.12"
-          enable-cache: true
-          cache-dependency-glob: pyproject.toml
-      - name: Install
-        run: |
-          uv venv --python 3.12
-          uv pip install -e ".[dev]"
-          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
-      - name: Pull images
-        run: |
-          docker pull -q postgres:16-alpine
-          docker pull -q redis:7-alpine
-          docker pull -q docker.redpanda.com/redpandadata/redpanda:v24.2.7
-      - name: Runner resources
-        run: |
-          mkdir -p ci-debug
-          { nproc; free -m; docker info --format '{{.NCPU}} cpus {{.MemTotal}} bytes'; } | tee ci-debug/runner.txt
-      - name: Suspect tests, 20 loops (verbose, timestamped logs, durations)
-        run: |
-          pass=0
-          for i in $(seq 1 20); do
-            if pytest -vv --tb=long --durations=0 -p no:cacheprovider \
-                 -o log_cli=true -o log_cli_level=INFO \
-                 -o "log_cli_format=%(asctime)s.%(msecs)03d %(levelname)s %(name)s %(message)s" \
-                 tests/integration/test_transient_db_outage.py \
-                 tests/integration/test_crash_after_commit.py \
-                 tests/integration/test_redis_lease.py > "ci-debug/loop-$i.log" 2>&1
-            then pass=$((pass+1)); r=PASS; else r=FAIL; fi
-            echo "loop $i: $r | $(tail -1 "ci-debug/loop-$i.log")" | tee -a ci-debug/summary.txt
-          done
-          echo "TOTAL $pass/20 green" | tee -a ci-debug/summary.txt
-          test "$pass" = 20
-      - name: Upload loop logs
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: flake-hunt-logs
-          path: ci-debug/
-
   report:
     name: "TEMP: publish results to branch ci-debug"
-    needs: [lint-and-unit, integration, flake-hunt]
+    needs: [lint-and-unit, integration]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -139,11 +90,6 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/download-artifact@v4
-        continue-on-error: true
-        with:
-          name: flake-hunt-logs
-          path: out/flake-hunt
       - name: Collect results and failed-run logs
         run: |
           mkdir -p out
@@ -151,7 +97,6 @@ jobs:
             echo "sha=${{ github.sha }} run_id=${{ github.run_id }} run_number=${{ github.run_number }} attempt=${{ github.run_attempt }}"
             echo "lint-and-unit=${{ needs.lint-and-unit.result }}"
             echo "integration=${{ needs.integration.result }}"
-            echo "flake-hunt=${{ needs.flake-hunt.result }}"
           } | tee out/results.txt
           gh run list -R "$GITHUB_REPOSITORY" --workflow ci.yml --limit 20 \
             --json databaseId,number,headSha,status,conclusion,createdAt > out/runs.json
